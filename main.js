@@ -5,6 +5,7 @@ const os = require('os');
 const { spawn } = require('child_process');
 const Store = require('electron-store');
 const { fetchViaWindow, fetchMultipleViaWindow } = require('./src/fetch-via-window');
+const live = require('./src/live-data');
 
 const store = new Store();
 
@@ -87,6 +88,21 @@ function getAccounts() {
     return accounts;
   }
   return [];
+}
+
+// Serialize ALL usage fetches (UI + Stream Deck server) so two hidden windows
+// never hit the same session partition at once — that file-locks the session
+// storage and crashes the app ("another program is using this file").
+let _fetchLock = Promise.resolve();
+function fetchAccountUsage(acc) {
+  const run = _fetchLock.then(async () => {
+    const key = getAccountKey(acc.id);
+    if (!key || !acc.organizationId) throw new Error('Missing credentials');
+    await setCookieOn(sessionFor(acc.id), key);
+    return fetchUsageBundle(partitionFor(acc.id), acc.organizationId);
+  });
+  _fetchLock = run.then(() => {}, () => {});   // keep the chain alive on error
+  return run;
 }
 
 // Shared usage fetch (usage + overage + prepaid + plan) for a given partition/org
@@ -342,11 +358,7 @@ ipcMain.handle('detect-session-key', async () => {
 ipcMain.handle('fetch-usage-data', async () => {
   const accounts = getAccounts();
   if (!accounts.length) throw new Error('Missing credentials');
-  const acc = accounts[0];
-  const key = getAccountKey(acc.id);
-  if (!key || !acc.organizationId) throw new Error('Missing credentials');
-  await setCookieOn(sessionFor(acc.id), key);
-  return await fetchUsageBundle(partitionFor(acc.id), acc.organizationId);
+  return await fetchAccountUsage(accounts[0]);
 });
 
 // IPC: List accounts (no secrets)
@@ -359,10 +371,7 @@ ipcMain.handle('fetch-all-usage', async () => {
   const out = [];
   for (const acc of accounts) {
     try {
-      const key = getAccountKey(acc.id);
-      if (!key || !acc.organizationId) { out.push({ id: acc.id, label: acc.label, ok: false, error: 'Missing credentials' }); continue; }
-      await setCookieOn(sessionFor(acc.id), key);
-      const data = await fetchUsageBundle(partitionFor(acc.id), acc.organizationId);
+      const data = await fetchAccountUsage(acc);
       out.push({ id: acc.id, label: acc.label, ok: true, data });
     } catch (e) {
       out.push({ id: acc.id, label: acc.label, ok: false, error: (e && e.message) || 'error' });
@@ -510,6 +519,10 @@ ipcMain.on('toggle-fullscreen', () => {
 ipcMain.handle('is-fullscreen', () => {
   return mainWindow ? mainWindow.isFullScreen() : false;
 });
+
+// IPC: live data (Claude sessions + system stats) for the in-app panel
+ipcMain.handle('get-live', () => live.snapshot());
+ipcMain.on('live-focus', (e, id) => { live.markSeen(id || ''); focusClaudeDesktop(); });
 
 // IPC: Launch at PC startup
 ipcMain.handle('get-launch-at-login', () => app.getLoginItemSettings().openAtLogin);
@@ -713,10 +726,7 @@ async function refreshDeckData() {
     const out = [];
     for (const acc of accounts) {
       try {
-        const key = getAccountKey(acc.id);
-        if (!key || !acc.organizationId) { out.push({ id: acc.id, label: acc.label, error: 'no-key' }); continue; }
-        await setCookieOn(sessionFor(acc.id), key);
-        const d = await fetchUsageBundle(partitionFor(acc.id), acc.organizationId);
+        const d = await fetchAccountUsage(acc);
         out.push({
           id: acc.id,
           label: acc.label,
@@ -731,26 +741,67 @@ async function refreshDeckData() {
       }
     }
     deckCache = { accounts: out, ts: Date.now() };
+    live.emit();
   } finally {
     deckRefreshing = false;
   }
 }
 
+// Bring the Claude desktop window to the front (its process is "claude" with a visible window)
+function focusClaudeDesktop() {
+  const ps = "$p = Get-Process claude -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1; if ($p) { $w = New-Object -ComObject WScript.Shell; [void]$w.AppActivate($p.Id) }";
+  try { spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { windowsHide: true }); } catch (e) {}
+}
+
+const sseClients = new Set();
+function pushLive(snap) {
+  const msg = 'data: ' + JSON.stringify(snap) + '\n\n';
+  for (const res of sseClients) { try { res.write(msg); } catch (e) {} }
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('live-update', snap);
+}
+
 function startDeckServer() {
   const http = require('http');
+  live.setAccountsProvider(() => deckCache.accounts);
+  live.onChange(pushLive);
+
   const server = http.createServer((req, res) => {
     res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Private-Network', 'true');
     res.setHeader('Cache-Control', 'no-store');
-    if (req.url && req.url.startsWith('/usage')) {
+    const url = new URL(req.url || '/', 'http://127.0.0.1');
+
+    if (url.pathname === '/usage') {
       deckLastClient = Date.now();
-      if (Date.now() - deckCache.ts > 20000) refreshDeckData(); // refresh async, serve current
+      if (Date.now() - deckCache.ts > 28000) refreshDeckData(); // refresh async, serve current
       res.setHeader('Content-Type', 'application/json');
-      res.end(JSON.stringify(deckCache));
+      res.end(JSON.stringify(live.snapshot()));
+    } else if (url.pathname === '/events') {
+      // Server-sent events: instant pushes, not subject to the plugin page's timer throttling
+      deckLastClient = Date.now();
+      if (Date.now() - deckCache.ts > 28000) refreshDeckData();
+      res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Connection': 'keep-alive' });
+      res.write('data: ' + JSON.stringify(live.snapshot()) + '\n\n');
+      sseClients.add(res);
+      req.on('close', () => sseClients.delete(res));
+    } else if (url.pathname === '/seen') {
+      live.markSeen(url.searchParams.get('id') || '');
+      res.statusCode = 204; res.end();
+    } else if (url.pathname === '/focus') {
+      live.markSeen(url.searchParams.get('id') || '');
+      focusClaudeDesktop();
+      res.statusCode = 204; res.end();
+    } else if (url.pathname === '/show') {
+      showWindow();
+      res.statusCode = 204; res.end();
     } else {
       res.statusCode = 404;
       res.end('not found');
     }
   });
+
+  // SSE keep-alive comments so idle connections aren't dropped
+  setInterval(() => { for (const r of sseClients) { try { r.write(': ping\n\n'); } catch (e) {} } }, 20000);
   server.on('error', (e) => {
     console.log('[deck] server error: ' + e.message);
     if (e.code === 'EADDRINUSE') {
@@ -762,8 +813,8 @@ function startDeckServer() {
 
   // Keep the cache warm while a Stream Deck client is actively polling
   setInterval(() => {
-    if (Date.now() - deckLastClient < 120000) refreshDeckData();
-  }, 15000);
+    if (sseClients.size > 0 || Date.now() - deckLastClient < 120000) refreshDeckData();
+  }, 30000);
 }
 
 // App lifecycle
@@ -782,7 +833,9 @@ app.whenReady().then(async () => {
   if (sessionKey) await setSessionCookie(sessionKey);
 
   startSmtcProcess();
+  live.start();
   startDeckServer();
+  refreshDeckData();
   createMainWindow();
   createTray();
 });
@@ -796,6 +849,7 @@ app.on('window-all-closed', () => {
 app.on('before-quit', () => { isQuitting = true; });
 
 app.on('will-quit', () => {
+  live.stop();
   if (psProcess) {
     try { psProcess.stdin.write('EXIT\n'); } catch {}
     psProcess.kill();

@@ -3,27 +3,115 @@
 <head>
 <meta charset="utf-8">
 <style>
-  body { font-family: 'Segoe UI', sans-serif; background: #2d2d2d; color: #d8d8d8; font-size: 13px; margin: 0; padding: 14px; }
-  h3 { margin: 0 0 8px; font-size: 14px; }
-  p { margin: 6px 0; line-height: 1.5; color: #aaa; }
-  code { background: #1e1e1e; padding: 1px 5px; border-radius: 4px; color: #6ee7a8; }
+  body { font-family: 'Segoe UI', sans-serif; background: #2d2d2d; color: #d8d8d8; font-size: 13px; margin: 0; padding: 12px 14px; }
+  .row { display: flex; align-items: center; margin: 8px 0; }
+  .row label { width: 78px; color: #9a9a9a; flex: 0 0 auto; }
+  select { flex: 1; background: #3d3d3d; color: #e6e6e6; border: 1px solid #4a4a4a; border-radius: 4px; padding: 5px 6px; font-size: 13px; outline: none; }
+  select:focus { border-color: #6b6b6b; }
+  .hidden { display: none; }
+  .hint { color: #8a8a8a; font-size: 12px; line-height: 1.55; margin-top: 12px; border-top: 1px solid #3a3a3a; padding-top: 10px; }
+  .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 6px; vertical-align: -1px; }
+  .status { color: #6ee7a8; font-size: 11px; margin-top: 6px; }
+  .status.off { color: #f87171; }
 </style>
 </head>
 <body>
-  <h3>Claude Usage Deck</h3>
-  <p>This tile arranges itself automatically by its position:</p>
-  <p><b>Each column = one account.</b><br>
-     Row 1 → account name &amp; plan<br>
-     Row 2 → 5-hour session %<br>
-     Row 3 → weekly %<br>
-     Empty keys → starfield screensaver.</p>
-  <p>Just drop this action on every key (or import the included profile). Keep <b>Claude Usage Space</b> running — it feeds the data on <code>127.0.0.1:37587</code>.</p>
-  <script>
-    function connectElgatoStreamDeckSocket(inPort, inUUID, inRegisterEvent) {
-      const ws = new WebSocket('ws://127.0.0.1:' + inPort);
-      ws.onopen = () => ws.send(JSON.stringify({ event: inRegisterEvent, uuid: inUUID }));
+  <div class="row">
+    <label for="type">Tile</label>
+    <select id="type">
+      <option value="auto">Auto (by position)</option>
+      <option value="account">Account — weekly %</option>
+      <option value="session">Claude chat</option>
+      <option value="cpu">CPU %</option>
+      <option value="ram">RAM %</option>
+      <option value="gpu">GPU %</option>
+      <option value="stars">Starfield</option>
+    </select>
+  </div>
+  <div class="row hidden" id="accountRow">
+    <label for="account">Account</label>
+    <select id="account"><option value="0">Current account</option></select>
+  </div>
+  <div class="row hidden" id="slotRow">
+    <label for="slot">Chat</label>
+    <select id="slot"></select>
+  </div>
+  <div class="status" id="status">connecting to Claude Usage Space…</div>
+
+  <div class="hint">
+    <b>Auto</b>: first column shows your current account's weekly %, then CPU, then RAM. The other keys show your active Claude chats, most urgent first, filled column by column (top → bottom). Idle chats are hidden; leftover keys get stars.<br><br>
+    <span class="dot" style="background:#fbbf24"></span>asking you something<br>
+    <span class="dot" style="background:#60a5fa"></span>finished — press to open &amp; clear<br>
+    <span class="dot" style="background:#34d399"></span>running<br>
+    <span class="dot" style="background:#6b7280"></span>idle<br>
+    <span style="color:#a78bfa">◆</span>&nbsp; sub-agents working
+  </div>
+
+<script>
+  let ws, ctxId, settings = {};
+  const $ = (id) => document.getElementById(id);
+
+  function connectElgatoStreamDeckSocket(inPort, inUUID, inRegisterEvent, inInfo, inActionInfo) {
+    ctxId = inUUID;
+    try { settings = JSON.parse(inActionInfo).payload.settings || {}; } catch (e) { settings = {}; }
+    ws = new WebSocket('ws://127.0.0.1:' + inPort);
+    ws.onopen = () => ws.send(JSON.stringify({ event: inRegisterEvent, uuid: inUUID }));
+    ws.onmessage = (e) => {
+      const m = JSON.parse(e.data);
+      if (m.event === 'didReceiveSettings') { settings = (m.payload && m.payload.settings) || {}; fill(); }
+    };
+    fill();
+    loadLive();
+  }
+  window.connectElgatoStreamDeckSocket = connectElgatoStreamDeckSocket;
+
+  function save() {
+    if (ws && ws.readyState === 1) ws.send(JSON.stringify({ event: 'setSettings', context: ctxId, payload: settings }));
+  }
+
+  function fill() {
+    $('type').value = settings.type || 'auto';
+    $('account').value = String(settings.account || 0);
+    $('slot').value = settings.slot === undefined ? 'auto' : String(settings.slot);
+    $('accountRow').classList.toggle('hidden', $('type').value !== 'account');
+    $('slotRow').classList.toggle('hidden', $('type').value !== 'session');
+  }
+
+  $('type').addEventListener('change', () => { settings.type = $('type').value; fill(); save(); });
+  $('account').addEventListener('change', () => { settings.account = parseInt($('account').value, 10) || 0; save(); });
+  $('slot').addEventListener('change', () => {
+    if ($('slot').value === 'auto') delete settings.slot; else settings.slot = parseInt($('slot').value, 10);
+    save();
+  });
+
+  async function loadLive() {
+    let d = null;
+    try { d = await (await fetch('http://127.0.0.1:37587/usage', { cache: 'no-store' })).json(); } catch (e) {}
+    const st = $('status');
+    if (!d) { st.textContent = 'Claude Usage Space is not running'; st.classList.add('off'); }
+    else { st.textContent = '● live — ' + (d.accounts || []).length + ' accounts, ' + (d.sessions || []).length + ' chats'; st.classList.remove('off'); }
+
+    const acc = $('account');
+    acc.innerHTML = '';
+    const accounts = (d && d.accounts) || [];
+    (accounts.length ? accounts : [{ label: 'Current account' }]).forEach((a, i) => {
+      const o = document.createElement('option');
+      o.value = String(i);
+      o.textContent = (a.label || 'Account ' + (i + 1)) + (i === 0 ? ' (current)' : '');
+      acc.appendChild(o);
+    });
+
+    const slot = $('slot');
+    slot.innerHTML = '<option value="auto">Next available (auto)</option>';
+    const sessions = ((d && d.sessions) || []).filter(x => x.state !== 'idle');
+    for (let i = 0; i < Math.max(12, sessions.length); i++) {
+      const o = document.createElement('option');
+      o.value = String(i);
+      o.textContent = 'Chat #' + (i + 1) + (sessions[i] ? ' — now: ' + sessions[i].name : '');
+      slot.appendChild(o);
     }
-    window.connectElgatoStreamDeckSocket = connectElgatoStreamDeckSocket;
-  </script>
+    fill();
+  }
+</script>
 </body>
 </html>

@@ -41,6 +41,7 @@ let fontColor = localStorage.getItem('fontColor') || '#ffffff';
 let musicEnabled = localStorage.getItem('musicEnabled') === 'true';
 let insideShip = localStorage.getItem('insideShip') === 'true';  // metal interior background
 let settingsOpen = false;  // hide the history graph while the settings scene is up
+let lpOffset = 0;          // px taken on the right by the Mission Control panel
 let launchAtLogin = false; // starts with Windows (read from the OS on init)
 // Pointer parallax (used by the Inside Ship interior)
 let pointerTX = 0, pointerTY = 0;   // target (-1..1 from screen center)
@@ -722,7 +723,7 @@ function drawHistoryGraph() {
   const n = data.length;
   if (n === 0) return;
 
-  const w = viewW;
+  const w = viewW - lpOffset;   // center in the space left of Mission Control
   const h = viewH;
   const gc = getAccentRGB();
   const col = (a) => `rgba(${gc.r}, ${gc.g}, ${gc.b}, ${a})`;
@@ -948,6 +949,7 @@ function showScreen(name) {
 
 async function init() {
   setupEvents();
+  initLivePanel();
   // Planet scene inits itself via module - no need to call here
   credentials = await window.electronAPI.getCredentials();
 
@@ -1122,6 +1124,7 @@ let settingsPopup = null;
 
 function openSettingsScene() {
   settingsOpen = true;
+  document.body.classList.add('settings-open');
   if (window.PlanetScene) PlanetScene.show();   // planet ONLY appears in settings
   const mv = document.getElementById('multiView');
   if (mv) mv.style.display = 'none';            // hide cards → only the planet
@@ -1129,6 +1132,7 @@ function openSettingsScene() {
 
 function closeSettingsScene() {
   settingsOpen = false;
+  document.body.classList.remove('settings-open');
   if (window.PlanetScene) PlanetScene.hide();
   const mv = document.getElementById('multiView');
   if (mv && multiAccount && accounts.length) mv.style.display = 'flex';   // bring cards back
@@ -1157,6 +1161,7 @@ function toggleSettings() {
       <div class="settings-row"><span class="settings-label">Bass Corner Glow</span><div class="toggle-switch${bassGlowEnabled ? ' active' : ''}" data-toggle="bassGlow"></div></div>
       <div class="settings-row"><span class="settings-label">Money Mode</span><div class="toggle-switch${moneyMode ? ' active' : ''}" data-toggle="money"></div></div>
       <div class="settings-row"><span class="settings-label">Usage History</span><div class="toggle-switch${historyEnabled ? ' active' : ''}" data-toggle="history"></div></div>
+      <div class="settings-row"><span class="settings-label">Mission Control panel</span><div class="toggle-switch${livePanelOn ? ' active' : ''}" data-toggle="livePanel"></div></div>
     </div>
 
     <div class="settings-section">
@@ -1279,6 +1284,10 @@ function toggleSettings() {
         localStorage.setItem('multiAccount', on);
         applyMultiAccount(on);
         refreshUsage();
+      } else if (key === 'livePanel') {
+        livePanelOn = on;
+        localStorage.setItem('livePanel', on);
+        applyLivePanel();
       } else if (key === 'insideShip') {
         insideShip = on;
         localStorage.setItem('insideShip', on);
@@ -1470,7 +1479,7 @@ function applyMoneyMode() {
     startMoneyTick();
   } else {
     dom.sessionBarWrap.style.display = '';
-    dom.usageLabel.textContent = 'CURRENT SESSION';
+    dom.usageLabel.textContent = weeklyLabel();
     stopMoneyTick();
     if (usageData) updateSessionUI();
   }
@@ -1880,9 +1889,7 @@ function cardSkeleton(a) {
       <div class="acct-pct">&mdash;</div>
       <div class="acct-bar"><div class="acct-bar-fill"></div></div>
       <div class="acct-meta">
-        <div class="acct-meta-row"><span>Session resets</span><b class="acct-cd acct-scd" data-resets="">&mdash;</b></div>
-        <div class="acct-meta-row"><span>Week</span><b class="acct-wk">&mdash;</b></div>
-        <div class="acct-meta-row"><span>Week resets</span><b class="acct-cd acct-wcd" data-resets="">&mdash;</b></div>
+        <div class="acct-meta-row"><span>Weekly resets</span><b class="acct-cd acct-wcd" data-resets="">&mdash;</b></div>
       </div>
     </div>`;
 }
@@ -1899,21 +1906,17 @@ function updateCard(mv, a) {
     pctEl.className = 'acct-pct';
     pctEl.textContent = a.error === 'SessionExpired' ? 'Session expired' : 'Unavailable';
     card.querySelector('.acct-plan').textContent = '';
-    card.querySelector('.acct-scd').textContent = '—';
-    card.querySelector('.acct-wk').textContent = '—';
     card.querySelector('.acct-wcd').textContent = '—';
     return;
   }
   card.classList.remove('error');
   const d = a.data;
-  const pct = Math.round(d.five_hour?.utilization || 0);
-  const wk = Math.round(d.seven_day?.utilization || 0);
-  const sReset = d.five_hour?.resets_at || '';
+  const pct = Math.round(d.seven_day?.utilization || 0);   // weekly is the number that matters now
   const wReset = d.seven_day?.resets_at || '';
 
   card.querySelector('.acct-plan').textContent = d.plan?.label ? ` · ${d.plan.label}` : '';
 
-  // Intelligent severity color for the session percentage + bar
+  // Intelligent severity color for the weekly percentage + bar
   const sc = severityRGB(pct);
   const pctEl = card.querySelector('.acct-pct');
   pctEl.textContent = `${pct}%`;
@@ -1925,11 +1928,6 @@ function updateCard(mv, a) {
   bar.style.background = `rgba(${sc.r}, ${sc.g}, ${sc.b}, 0.8)`;
   bar.style.boxShadow = `0 0 16px rgba(${sc.r}, ${sc.g}, ${sc.b}, 0.25)`;
 
-  const scd = card.querySelector('.acct-scd'); scd.dataset.resets = sReset; scd.textContent = formatCountdown(sReset);
-  const wkEl = card.querySelector('.acct-wk');
-  const wc = severityRGB(wk);
-  wkEl.textContent = `${wk}%`;
-  wkEl.style.color = `rgb(${wc.r}, ${wc.g}, ${wc.b})`;
   const wcd = card.querySelector('.acct-wcd'); wcd.dataset.resets = wReset; wcd.textContent = formatCountdown(wReset);
 }
 
@@ -1953,9 +1951,15 @@ function renderMultiView(list) {
 // UI
 // ═══════════════════════════════════════════════
 
+// "LUCA · WEEKLY" — the account name and which window the number is
+function weeklyLabel() {
+  const name = (accounts[0] && accounts[0].label) || '';
+  return name ? `${name.toUpperCase()} · WEEKLY` : 'WEEKLY';
+}
+
 function updateTimers() {
   if (!usageData) return;
-  const resetsAt = usageData.five_hour?.resets_at;
+  const resetsAt = usageData.seven_day?.resets_at;
   dom.sessionResetTime.textContent = formatResetTime(resetsAt);
   dom.sessionCountdown.textContent = formatCountdown(resetsAt);
 }
@@ -1963,9 +1967,10 @@ function updateTimers() {
 function updateSessionUI() {
   if (!usageData) return;
 
-  const pct = Math.round(usageData.five_hour?.utilization || 0);
-  const resetsAt = usageData.five_hour?.resets_at;
+  const pct = Math.round(usageData.seven_day?.utilization || 0);
+  const resetsAt = usageData.seven_day?.resets_at;
 
+  dom.usageLabel.textContent = weeklyLabel();
   dom.sessionPct.textContent = `${pct}%`;
   dom.sessionPct.className = 'usage-pct';
   if (pct >= DANGER) dom.sessionPct.classList.add('danger');
@@ -2055,12 +2060,12 @@ function updateCountdowns() {
 
   if (!usageData) return;
 
-  dom.sessionCountdown.textContent = formatCountdown(usageData.five_hour?.resets_at);
+  dom.sessionCountdown.textContent = formatCountdown(usageData.seven_day?.resets_at);
   if (showWeekly) {
     dom.weeklyCountdown.textContent = formatCountdown(usageData.seven_day?.resets_at);
   }
 
-  const resets = usageData.five_hour?.resets_at;
+  const resets = usageData.seven_day?.resets_at;
   if (resets) {
     const diff = new Date(resets) - new Date();
     if (diff <= 0 && diff > -5000) {
@@ -2585,5 +2590,202 @@ function applyThemeColor() {
 // ═══════════════════════════════════════════════
 // Start
 // ═══════════════════════════════════════════════
+
+// ═══════════════════════════════════════════════
+// Mission Control — live Claude chats + system stats
+// (data pushed from the main process: src/live-data.js)
+// ═══════════════════════════════════════════════
+
+let livePanelOn = localStorage.getItem('livePanel') !== 'false';
+let liveSnap = null;
+let liveAt = 0;
+const lpHist = { cpu: [], ram: [], gpu: [] };
+let lpLastHist = 0;
+let lpIdleOpen = localStorage.getItem('lpIdleOpen') === 'true';
+
+function initLivePanel() {
+  const el = document.getElementById('livePanel');
+  if (!el) return;
+  el.innerHTML = `
+    <div class="lp-head"><div class="lp-title">Mission Control</div><div class="lp-live" id="lpLive"><i></i>LIVE</div></div>
+    <div class="lp-section">
+      <div class="lp-sec-title">System <span class="lp-aside" id="lpGpuName"></span></div>
+      <div class="lp-stats">
+        ${['cpu', 'ram', 'gpu'].map(k => `
+          <div class="lp-stat" data-k="${k}">
+            <canvas class="lp-spark"></canvas>
+            <div class="lp-stat-label">${k.toUpperCase()}</div>
+            <div class="lp-stat-val">&mdash;</div>
+            <div class="lp-stat-sub">&nbsp;</div>
+          </div>`).join('')}
+      </div>
+    </div>
+    <div class="lp-section lp-chats-section">
+      <div class="lp-sec-title">Claude chats <span class="lp-aside" id="lpCount"></span></div>
+      <div class="lp-chats-scroll">
+        <div class="lp-chats" id="lpChats"></div>
+        <div class="lp-empty" id="lpEmpty" hidden>All quiet &mdash; nothing running ✦</div>
+        <button class="lp-idle-toggle" id="lpIdleToggle" hidden></button>
+        <div class="lp-idle" id="lpIdle"></div>
+      </div>
+    </div>`;
+
+  el.addEventListener('click', (e) => {
+    if (e.target.closest('#lpIdleToggle')) {
+      lpIdleOpen = !lpIdleOpen;
+      localStorage.setItem('lpIdleOpen', lpIdleOpen);
+      if (liveSnap) renderLiveChats(liveSnap.sessions || []);
+      return;
+    }
+    const row = e.target.closest('.lp-chat');
+    if (row && window.electronAPI.focusChat) window.electronAPI.focusChat(row.dataset.id);
+  });
+
+  applyLivePanel();
+  window.addEventListener('resize', measureLivePanel);
+  if (window.electronAPI.onLiveUpdate) window.electronAPI.onLiveUpdate(updateLivePanel);
+  if (window.electronAPI.getLive) window.electronAPI.getLive().then(updateLivePanel).catch(() => {});
+  setInterval(() => {
+    const live = document.getElementById('lpLive');
+    if (live) live.classList.toggle('off', Date.now() - liveAt > 15000);
+    if (liveSnap) renderLiveChats(liveSnap.sessions || []);   // keeps the "2m ago" fresh
+  }, 10000);
+}
+
+function applyLivePanel() {
+  document.body.classList.toggle('live-open', livePanelOn);
+  requestAnimationFrame(measureLivePanel);
+}
+
+function measureLivePanel() {
+  const el = document.getElementById('livePanel');
+  if (!livePanelOn || !el) { lpOffset = 0; return; }
+  const r = el.getBoundingClientRect();
+  lpOffset = r.width ? (window.innerWidth - r.left) + (window.innerWidth - r.right) : 0;
+  if (liveSnap && liveSnap.sys) renderLiveStats(liveSnap.sys);   // canvases follow the new size
+}
+
+function updateLivePanel(snap) {
+  if (!snap) return;
+  if (livePanelOn && !lpOffset) measureLivePanel();   // panel may have been hidden behind the loading screen
+  liveSnap = snap;
+  liveAt = Date.now();
+  const live = document.getElementById('lpLive');
+  if (live) live.classList.remove('off');
+  if (snap.sys) {
+    if (liveAt - lpLastHist > 1500) {
+      lpLastHist = liveAt;
+      lpPush('cpu', snap.sys.cpu); lpPush('ram', snap.sys.ram);
+      if (typeof snap.sys.gpu === 'number') lpPush('gpu', snap.sys.gpu);
+    }
+    renderLiveStats(snap.sys);
+  }
+  renderLiveChats(snap.sessions || []);
+}
+function lpPush(k, v) { lpHist[k].push(v); if (lpHist[k].length > 60) lpHist[k].shift(); }
+
+function renderLiveStats(sys) {
+  if (!livePanelOn) return;
+  const gpuName = document.getElementById('lpGpuName');
+  if (gpuName) gpuName.textContent = (sys.gpuName || '').replace(/^NVIDIA\s+(GeForce\s+)?/i, '');
+  for (const k of ['cpu', 'ram', 'gpu']) {
+    const tile = document.querySelector(`.lp-stat[data-k="${k}"]`);
+    if (!tile) continue;
+    const v = sys[k];
+    const valEl = tile.querySelector('.lp-stat-val');
+    const subEl = tile.querySelector('.lp-stat-sub');
+    if (typeof v !== 'number') { valEl.textContent = '—'; valEl.style.color = 'rgba(255,255,255,.35)'; subEl.textContent = 'n/a'; continue; }
+    const c = severityRGB(v);
+    valEl.textContent = v + '%';
+    valEl.style.color = `rgb(${c.r},${c.g},${c.b})`;
+    valEl.style.textShadow = `0 0 18px rgba(${c.r},${c.g},${c.b},.45)`;
+    subEl.textContent = k === 'cpu' ? `${sys.cores} threads`
+      : k === 'ram' ? `${sys.ramUsedGB} / ${Math.round(sys.ramTotalGB)} GB`
+      : `${sys.gpuTemp != null ? sys.gpuTemp + '°C' : ''}${sys.vramUsedGB != null ? ' · ' + sys.vramUsedGB + '/' + Math.round(sys.vramTotalGB) + 'G' : ''}`;
+    drawLpSpark(tile.querySelector('.lp-spark'), lpHist[k], c);
+  }
+}
+
+function drawLpSpark(cv, h, c) {
+  if (!cv) return;
+  const dpr = window.devicePixelRatio || 1;
+  const W = cv.clientWidth, H = cv.clientHeight;
+  if (!W || !H) return;
+  if (cv.width !== Math.round(W * dpr)) { cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); }
+  const g = cv.getContext('2d');
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.clearRect(0, 0, W, H);
+  if (h.length < 2) return;
+  const x = (i) => W * i / (h.length - 1);
+  const y = (v) => H - 4 - (H - 8) * Math.min(100, v) / 100;
+  g.beginPath(); g.moveTo(0, H);
+  h.forEach((v, i) => g.lineTo(x(i), y(v)));
+  g.lineTo(W, H); g.closePath();
+  const grad = g.createLinearGradient(0, 0, 0, H);
+  grad.addColorStop(0, `rgba(${c.r},${c.g},${c.b},.32)`);
+  grad.addColorStop(1, `rgba(${c.r},${c.g},${c.b},0)`);
+  g.fillStyle = grad; g.fill();
+  g.beginPath();
+  h.forEach((v, i) => (i ? g.lineTo(x(i), y(v)) : g.moveTo(x(i), y(v))));
+  g.strokeStyle = `rgba(${c.r},${c.g},${c.b},.7)`; g.lineWidth = 1.5; g.stroke();
+}
+
+function lpAgo(ts) {
+  const s = Math.max(0, (Date.now() - ts) / 1000);
+  if (s < 60) return 'now';
+  if (s < 3600) return Math.floor(s / 60) + 'm';
+  if (s < 86400) return Math.floor(s / 3600) + 'h';
+  return Math.floor(s / 86400) + 'd';
+}
+
+function lpStateLine(s) {
+  const label = { question: 'NEEDS YOU', done: 'NEW', running: 'RUNNING', idle: '' }[s.state] || '';
+  let text;
+  if (s.state === 'question') text = s.needs || 'waiting for you';
+  else if (s.state === 'running') text = s.agents && s.agents.length ? `${s.agents.length} sub-agent${s.agents.length > 1 ? 's' : ''} working` : 'working…';
+  else text = s.detail || (s.state === 'done' ? 'finished' : '');
+  return (label ? `<b>${label}</b>` : '') + escapeHtml(text);
+}
+
+// Update rows in place, keyed by session id, moving only what changed position
+function syncLpRows(box, items) {
+  const keep = new Set(items.map(s => s.id));
+  [...box.children].forEach(ch => { if (!keep.has(ch.dataset.id)) ch.remove(); });
+  items.forEach((s, i) => {
+    let row = [...box.children].find(ch => ch.dataset.id === s.id);
+    if (!row) {
+      row = document.createElement('div');
+      row.className = 'lp-chat';
+      row.dataset.id = s.id;
+      row.innerHTML = '<span class="lp-dot"></span><div class="lp-chat-body"><div class="lp-chat-top"><span class="lp-chat-name"></span><span class="lp-chat-ago"></span></div><div class="lp-chat-state"></div><div class="lp-chat-agents"></div></div>';
+    }
+    if (row.dataset.state !== s.state) row.dataset.state = s.state;
+    const set = (sel, prop, val) => { const n = row.querySelector(sel); if (n[prop] !== val) n[prop] = val; };
+    set('.lp-chat-name', 'textContent', s.name);
+    set('.lp-chat-ago', 'textContent', lpAgo(s.since));
+    set('.lp-chat-state', 'innerHTML', lpStateLine(s));
+    set('.lp-chat-agents', 'innerHTML', (s.agents || []).map(a => `<span class="lp-agent" title="${escapeHtml(a)}">${escapeHtml(a)}</span>`).join(''));
+    row.title = s.project ? `${s.name} — ${s.project}` : s.name;
+    if (box.children[i] !== row) box.insertBefore(row, box.children[i] || null);
+  });
+}
+
+function renderLiveChats(list) {
+  const box = document.getElementById('lpChats');
+  if (!box) return;
+  const active = list.filter(s => s.state !== 'idle');
+  const idle = list.filter(s => s.state === 'idle');
+  syncLpRows(box, active);
+  document.getElementById('lpEmpty').hidden = active.length > 0;
+
+  const tog = document.getElementById('lpIdleToggle');
+  tog.hidden = idle.length === 0;
+  tog.textContent = `${idle.length} idle ${lpIdleOpen ? '▴' : '▾'}`;
+  syncLpRows(document.getElementById('lpIdle'), lpIdleOpen ? idle : []);
+
+  const need = list.filter(s => s.state === 'question').length;
+  document.getElementById('lpCount').innerHTML =
+    (need ? `<span class="lp-need">${need} need${need > 1 ? '' : 's'} you</span>` : '') + `${active.length} active`;
+}
 
 init();

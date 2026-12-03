@@ -1,28 +1,36 @@
 /* Claude Usage Deck — Stream Deck plugin
- * Fills the deck with usage from Claude Usage Space (local server on :37587).
- * Layout: one COLUMN per account → row0 name+plan, row1 5h session %, row2 weekly %.
- * Keys with no account run a starfield screensaver.
+ * Data from Claude Usage Space (127.0.0.1:37587): pushed live over SSE, with polling as a fallback.
+ *
+ * Auto layout (every key can be overridden in its Property Inspector):
+ *   column 1 → weekly % of the current account · CPU · RAM
+ *   every other key → your active Claude chats, most urgent first, filled column by column
+ *   (idle chats are hidden)
+ *   keys left over → starfield screensaver
+ *
+ * Session dots: yellow = asking you something · blue = finished, not seen yet
+ *               green = running · grey = idle · purple ◆ = sub-agents at work
  */
 
-const DATA_URL = 'http://127.0.0.1:37587/usage';
+const BASE = 'http://127.0.0.1:37587';
 const SIZE = 144;
 
 let ws = null;
-let uuid = null;
-const tiles = {};                 // context -> { column, row }
-let data = { accounts: [] };
+const tiles = {};                 // context -> { column, row, settings, stars }
+let data = { accounts: [], sessions: [], sys: null };
 let reachable = false;
+let hasData = false;
+const lastImg = {};               // context -> last image sent (skip identical sends)
+const hist = { cpu: [], ram: [], gpu: [] };
+let lastHistAt = 0;
 
 const canvas = document.getElementById('c');
 const ctx = canvas.getContext('2d');
 
 // ── Stream Deck entry point ──
-function connectElgatoStreamDeckSocket(inPort, inUUID, inRegisterEvent, inInfo) {
-  uuid = inUUID;
+function connectElgatoStreamDeckSocket(inPort, inUUID, inRegisterEvent) {
   ws = new WebSocket('ws://127.0.0.1:' + inPort);
   ws.onopen = () => { ws.send(JSON.stringify({ event: inRegisterEvent, uuid: inUUID })); log('registered'); poll(); };
   ws.onmessage = (e) => onMessage(JSON.parse(e.data));
-  ws.onerror = () => log('ws error');
 }
 window.connectElgatoStreamDeckSocket = connectElgatoStreamDeckSocket;
 
@@ -32,70 +40,149 @@ function log(m) {
 
 function onMessage(msg) {
   const { event, context, payload } = msg;
-  if (event === 'willAppear') {
-    const c = payload && payload.coordinates ? payload.coordinates : { column: 0, row: 0 };
-    tiles[context] = { column: c.column, row: c.row, stars: makeStars(context) };
-    log('willAppear col=' + c.column + ' row=' + c.row);
-    renderTile(context);
+  if (event === 'willAppear' || event === 'didReceiveSettings') {
+    const c = (payload && payload.coordinates) || { column: 0, row: 0 };
+    const prev = tiles[context];
+    tiles[context] = {
+      column: c.column, row: c.row,
+      settings: (payload && payload.settings) || {},
+      stars: prev ? prev.stars : makeStars(context)
+    };
+    delete lastImg[context];
+    renderAll();
   } else if (event === 'willDisappear') {
     delete tiles[context];
-  } else if (event === 'deviceDidConnect' || event === 'didReceiveSettings') {
+    delete lastImg[context];
+  } else if (event === 'keyDown') {
+    onPress(context);
+  } else if (event === 'deviceDidConnect') {
+    for (const k in lastImg) delete lastImg[k];
     renderAll();
   }
 }
 
-let _imgLogged = false;
 function setImage(context, dataUrl) {
-  if (!ws || ws.readyState !== 1) return;
-  try {
-    ws.send(JSON.stringify({ event: 'setImage', context, payload: { image: dataUrl, target: 0 } }));
-    if (!_imgLogged) { _imgLogged = true; log('setImage sent len=' + dataUrl.length); }
-  } catch (e) { log('setImage ERR ' + (e && e.message)); }
+  if (!ws || ws.readyState !== 1 || lastImg[context] === dataUrl) return;
+  lastImg[context] = dataUrl;
+  ws.send(JSON.stringify({ event: 'setImage', context, payload: { image: dataUrl, target: 0 } }));
 }
 
-// ── Data polling ──
-async function poll() {
-  try {
-    const r = await fetch(DATA_URL, { cache: 'no-store' });
-    const j = await r.json();
-    data = j && Array.isArray(j.accounts) ? j : { accounts: [] };
-    reachable = true;
-    log('poll ok accounts=' + data.accounts.length + ' tiles=' + Object.keys(tiles).length);
-  } catch (e) {
-    reachable = false;
-    log('poll FAIL ' + (e && e.message));
+// ── Data: SSE push + polling fallback ──
+function apply(j) {
+  if (!j) return;
+  reachable = true;
+  if (Array.isArray(j.accounts) && j.accounts.length) data.accounts = j.accounts;   // keep last good on restart
+  if (Array.isArray(j.sessions)) data.sessions = j.sessions;
+  if (j.sys) {
+    data.sys = j.sys;
+    const now = Date.now();
+    if (now - lastHistAt > 1500) {
+      lastHistAt = now;
+      pushHist('cpu', j.sys.cpu); pushHist('ram', j.sys.ram);
+      if (typeof j.sys.gpu === 'number') pushHist('gpu', j.sys.gpu);
+    }
   }
+  hasData = true;
   renderAll();
 }
-setInterval(poll, 5000);
-poll();
+function pushHist(k, v) { hist[k].push(v); if (hist[k].length > 40) hist[k].shift(); }
 
-// data-tile refresh (timers tick) — gentle, only data tiles
-setInterval(() => { for (const ctx0 in tiles) if (!isStarfield(tiles[ctx0])) renderTile(ctx0); }, 1000);
-
-// starfield animation — slow enough that Stream Deck can keep up
-setInterval(() => { for (const ctx0 in tiles) if (isStarfield(tiles[ctx0])) renderStarTile(ctx0); }, 700);
-
-function renderAll() { for (const ctx0 in tiles) renderTile(ctx0); }
-
-function accountFor(t) {
-  const a = data.accounts[t.column];
-  if (!a || a.error) return null;
-  return a;
+function connectEvents() {
+  try {
+    const es = new EventSource(BASE + '/events');
+    es.onmessage = (e) => { try { apply(JSON.parse(e.data)); } catch (x) {} };
+    es.onerror = () => { reachable = hasData; };   // EventSource reconnects by itself
+  } catch (e) {}
 }
-function isStarfield(t) { return !reachable || !accountFor(t); }
 
-function renderTile(context) {
+async function poll() {
+  try {
+    const r = await fetch(BASE + '/usage', { cache: 'no-store' });
+    apply(await r.json());
+  } catch (e) {
+    reachable = hasData;
+    renderAll();
+  }
+}
+
+connectEvents();
+setInterval(poll, 5000);
+setInterval(() => renderAll(true), 1000);   // timers, spinners (only changed images are sent)
+setInterval(() => { for (const k in tiles) if (tiles[k].kind === 'stars') renderStarTile(k); }, 700);
+
+// ── Layout ──
+function typeOf(t) {
+  const s = t.settings || {};
+  if (s.type && s.type !== 'auto') return s.type;
+  if (t.column === 0) return t.row === 0 ? 'account' : t.row === 1 ? 'cpu' : t.row === 2 ? 'ram' : 'session';
+  return 'session';
+}
+
+function layout() {
+  // Sessions explicitly pinned to a slot claim it; the rest fill in reading order
+  const plan = {};
+  const claimed = new Set();
+  // only chats that need you or are working — idle ones simply aren't shown
+  const active = (data.sessions || []).filter(x => x.state !== 'idle');
+  const autoSession = [];
+  for (const k in tiles) {
+    const t = tiles[k], type = typeOf(t);
+    if (type === 'session') {
+      const slot = parseInt(t.settings && t.settings.slot, 10);
+      if (!isNaN(slot)) { plan[k] = { type, session: active[slot] }; claimed.add(slot); }
+      else autoSession.push(k);
+    } else {
+      plan[k] = { type };
+    }
+  }
+  // fill column by column: top → bottom, then the next column
+  autoSession.sort((a, b) => (tiles[a].column - tiles[b].column) || (tiles[a].row - tiles[b].row));
+  let i = 0;
+  for (const k of autoSession) {
+    while (claimed.has(i)) i++;
+    plan[k] = { type: 'session', session: active[i] };
+    i++;
+  }
+  return plan;
+}
+
+function renderAll() {
+  const plan = layout();
+  const now = Date.now();
+  for (const k in tiles) {
+    const t = tiles[k], p = plan[k] || { type: 'session' };
+    try {
+      if (!reachable && !hasData) { toStars(t, k); continue; }
+      if (p.type === 'account') {
+        const a = data.accounts[parseInt(t.settings && t.settings.account, 10) || 0];
+        if (!a || a.error) { toStars(t, k); continue; }
+        t.kind = 'account'; t.target = a.id; drawAccount(a);
+      } else if (p.type === 'cpu' || p.type === 'ram' || p.type === 'gpu') {
+        t.kind = p.type; drawStat(p.type);
+      } else if (p.type === 'stars') {
+        toStars(t, k); continue;
+      } else {
+        if (!p.session) { toStars(t, k); continue; }
+        t.kind = 'session'; t.target = p.session.id; drawSession(p.session, now);
+      }
+      setImage(k, canvas.toDataURL('image/png'));
+    } catch (e) { log('render ERR ' + (e && (e.message || e))); }
+  }
+}
+
+// Star tiles are animated only by their own 700ms loop (same speed as before);
+// here we just draw a tile once when it switches to stars.
+function toStars(t, k) {
+  const was = t.kind === 'stars';
+  t.kind = 'stars';
+  if (!was) renderStarTile(k);
+}
+
+function onPress(context) {
   const t = tiles[context];
   if (!t) return;
-  try {
-    if (isStarfield(t)) { renderStarTile(context); return; }
-    const a = accountFor(t);
-    if (t.row === 0) drawName(a);
-    else if (t.row === 1) drawMetric(a.session, '5H SESSION', a.sessionResets);
-    else drawMetric(a.week, '7 DAY', a.weekResets);
-    setImage(context, canvas.toDataURL('image/png'));
-  } catch (e) { log('renderTile ERR ' + (e && (e.message || e))); }
+  if (t.kind === 'session' && t.target) fetch(BASE + '/focus?id=' + encodeURIComponent(t.target)).catch(() => {});
+  else if (t.kind === 'account') fetch(BASE + '/show').catch(() => {});
 }
 
 // ── Drawing helpers ──
@@ -107,7 +194,7 @@ function bg(a, b) {
   ctx.fillRect(0, 0, SIZE, SIZE);
 }
 
-function severity(pct) {
+function severityRGB(pct) {
   const stops = [
     [0, [52, 211, 153]], [55, [163, 230, 53]], [75, [251, 191, 36]],
     [90, [251, 146, 60]], [100, [248, 113, 113]]
@@ -116,64 +203,16 @@ function severity(pct) {
   let A = stops[0], B = stops[stops.length - 1];
   for (let i = 0; i < stops.length - 1; i++) if (v >= stops[i][0] && v <= stops[i + 1][0]) { A = stops[i]; B = stops[i + 1]; break; }
   const tt = B[0] === A[0] ? 0 : (v - A[0]) / (B[0] - A[0]);
-  return `rgb(${Math.round(A[1][0] + (B[1][0] - A[1][0]) * tt)},${Math.round(A[1][1] + (B[1][1] - A[1][1]) * tt)},${Math.round(A[1][2] + (B[1][2] - A[1][2]) * tt)})`;
+  return [0, 1, 2].map(i => Math.round(A[1][i] + (B[1][i] - A[1][i]) * tt));
 }
+const rgb = (c, a) => a === undefined ? `rgb(${c[0]},${c[1]},${c[2]})` : `rgba(${c[0]},${c[1]},${c[2]},${a})`;
+function hexRGB(h) { return [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)]; }
 
-function fitText(text, maxW, start, min) {
+function fitText(text, maxW, start, min, weight) {
   let s = start;
-  ctx.font = `700 ${s}px 'Segoe UI', sans-serif`;
-  while (ctx.measureText(text).width > maxW && s > min) { s -= 2; ctx.font = `700 ${s}px 'Segoe UI', sans-serif`; }
+  ctx.font = `${weight || 700} ${s}px 'Segoe UI', sans-serif`;
+  while (ctx.measureText(text).width > maxW && s > min) { s -= 1; ctx.font = `${weight || 700} ${s}px 'Segoe UI', sans-serif`; }
   return s;
-}
-
-function drawName(a) {
-  bg('#141821', '#0a0c11');
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  const name = (a.label || 'Account').toUpperCase();
-  const size = fitText(name, SIZE - 16, 30, 13);
-  ctx.font = `700 ${size}px 'Segoe UI', sans-serif`;
-  ctx.fillStyle = '#ffffff';
-  ctx.fillText(name, SIZE / 2, a.plan ? SIZE / 2 - 14 : SIZE / 2);
-  if (a.plan) {
-    ctx.font = `600 16px 'Segoe UI', sans-serif`;
-    ctx.fillStyle = 'rgba(255,255,255,0.4)';
-    ctx.fillText(a.plan, SIZE / 2, SIZE / 2 + 22);
-  }
-}
-
-function drawMetric(pct, label, resetsAt) {
-  const col = severity(pct);
-  bg('#12151b', '#080a0e');
-  ctx.textAlign = 'center';
-
-  // top label
-  ctx.textBaseline = 'top';
-  ctx.font = `600 15px 'Segoe UI', sans-serif`;
-  ctx.fillStyle = 'rgba(255,255,255,0.38)';
-  ctx.fillText(label, SIZE / 2, 12);
-
-  // big percentage (severity colored, soft glow)
-  ctx.textBaseline = 'middle';
-  ctx.font = `800 58px 'Segoe UI', sans-serif`;
-  ctx.shadowColor = col;
-  ctx.shadowBlur = 22;
-  ctx.fillStyle = col;
-  ctx.fillText(pct + '%', SIZE / 2, SIZE / 2 + 4);
-  ctx.shadowBlur = 0;
-
-  // thin progress bar
-  const bw = SIZE - 36, bx = 18, by = SIZE - 30;
-  ctx.fillStyle = 'rgba(255,255,255,0.08)';
-  roundRect(bx, by, bw, 5, 2.5); ctx.fill();
-  ctx.fillStyle = col;
-  roundRect(bx, by, bw * Math.min(pct, 100) / 100, 5, 2.5); ctx.fill();
-
-  // reset countdown
-  ctx.textBaseline = 'bottom';
-  ctx.font = `500 14px 'Consolas', monospace`;
-  ctx.fillStyle = 'rgba(255,255,255,0.5)';
-  ctx.fillText(countdown(resetsAt), SIZE / 2, SIZE - 6);
 }
 
 function roundRect(x, y, w, h, r) {
@@ -190,10 +229,194 @@ function countdown(iso) {
   if (!iso) return '—';
   const diff = new Date(iso).getTime() - Date.now();
   if (diff <= 0) return 'resetting';
-  const h = Math.floor(diff / 3600000), m = Math.floor((diff % 3600000) / 60000), s = Math.floor((diff % 60000) / 1000);
+  const h = Math.floor(diff / 3600000), m = Math.floor((diff % 3600000) / 60000);
   if (h >= 24) return Math.floor(h / 24) + 'd ' + (h % 24) + 'h';
   if (h > 0) return h + 'h ' + m + 'm';
-  return m + 'm ' + s + 's';
+  return m + 'm';
+}
+
+function ago(ts) {
+  const s = Math.max(0, (Date.now() - ts) / 1000);
+  if (s < 60) return 'now';
+  if (s < 3600) return Math.floor(s / 60) + 'm';
+  if (s < 86400) return Math.floor(s / 3600) + 'h';
+  return Math.floor(s / 86400) + 'd';
+}
+
+function bigNumber(text, col, y, size) {
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.font = `800 ${size}px 'Segoe UI', sans-serif`;
+  ctx.shadowColor = rgb(col);
+  ctx.shadowBlur = 22;
+  ctx.fillStyle = rgb(col);
+  ctx.fillText(text, SIZE / 2, y);
+  ctx.shadowBlur = 0;
+}
+
+function bar(pct, col, y) {
+  const bw = SIZE - 36, bx = 18;
+  ctx.fillStyle = 'rgba(255,255,255,0.08)';
+  roundRect(bx, y, bw, 5, 2.5); ctx.fill();
+  ctx.fillStyle = rgb(col);
+  roundRect(bx, y, Math.max(5, bw * Math.min(pct, 100) / 100), 5, 2.5); ctx.fill();
+}
+
+function footer(text, color) {
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'bottom';
+  ctx.font = `600 15px 'Segoe UI', sans-serif`;
+  ctx.fillStyle = color || 'rgba(255,255,255,0.5)';
+  ctx.fillText(text, SIZE / 2, SIZE - 7);
+}
+
+// Account: name + weekly %
+function drawAccount(a) {
+  const pct = a.week || 0;
+  const col = severityRGB(pct);
+  bg('#141821', '#0a0c11');
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'top';
+  const name = (a.label || 'Account').toUpperCase();
+  fitText(name, SIZE - 20, 19, 11);
+  ctx.fillStyle = 'rgba(255,255,255,0.88)';
+  ctx.fillText(name, SIZE / 2, 11);
+  bigNumber(pct + '%', col, SIZE / 2 + 4, 54);
+  bar(pct, col, SIZE - 36);
+  footer('7D · ' + countdown(a.weekResets));
+}
+
+// CPU / RAM / GPU with a sparkline of the last ~minute
+function drawStat(kind) {
+  const s = data.sys || {};
+  const label = kind.toUpperCase();
+  const val = kind === 'cpu' ? s.cpu : kind === 'ram' ? s.ram : s.gpu;
+  bg('#12151b', '#080a0e');
+
+  if (typeof val !== 'number') {
+    ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+    ctx.font = `700 17px 'Segoe UI', sans-serif`; ctx.fillStyle = 'rgba(255,255,255,0.45)';
+    ctx.fillText(label, SIZE / 2, 12);
+    bigNumber('—', [120, 120, 130], SIZE / 2 + 4, 48);
+    return;
+  }
+  const col = severityRGB(val);
+
+  const h = hist[kind];
+  if (h.length > 1) {
+    const top = 46, bottom = SIZE - 30;
+    const x = (i) => 8 + (SIZE - 16) * i / (h.length - 1);
+    const y = (v) => bottom - (bottom - top) * Math.min(100, v) / 100;
+    ctx.beginPath();
+    ctx.moveTo(x(0), bottom);
+    h.forEach((v, i) => ctx.lineTo(x(i), y(v)));
+    ctx.lineTo(x(h.length - 1), bottom);
+    ctx.closePath();
+    const g = ctx.createLinearGradient(0, top, 0, bottom);
+    g.addColorStop(0, rgb(col, 0.28)); g.addColorStop(1, rgb(col, 0));
+    ctx.fillStyle = g; ctx.fill();
+    ctx.beginPath();
+    h.forEach((v, i) => (i ? ctx.lineTo(x(i), y(v)) : ctx.moveTo(x(i), y(v))));
+    ctx.strokeStyle = rgb(col, 0.55); ctx.lineWidth = 2; ctx.stroke();
+  }
+
+  ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+  ctx.font = `700 17px 'Segoe UI', sans-serif`;
+  ctx.fillStyle = 'rgba(255,255,255,0.55)';
+  ctx.fillText(label, SIZE / 2, 11);
+  bigNumber(val + '%', col, SIZE / 2 + 2, 52);
+
+  let sub = '';
+  if (kind === 'cpu') sub = (s.cores || '') + ' threads';
+  else if (kind === 'ram') sub = s.ramUsedGB + ' / ' + Math.round(s.ramTotalGB) + ' GB';
+  else sub = (s.gpuTemp != null ? s.gpuTemp + '°C' : '') + (s.vramUsedGB != null ? ' · ' + s.vramUsedGB + '/' + Math.round(s.vramTotalGB) + 'G' : '');
+  footer(sub);
+}
+
+const STATE = {
+  question: { color: '#fbbf24', label: 'QUESTION' },
+  done:     { color: '#60a5fa', label: 'DONE' },
+  running:  { color: '#34d399', label: 'RUNNING' },
+  idle:     { color: '#6b7280', label: 'IDLE' }
+};
+
+function wrapLines(text, maxW, maxLines) {
+  const words = String(text).split(/\s+/).filter(Boolean);
+  const lines = [];
+  let cur = '';
+  wrapLines.broke = false;
+  for (const w of words) {
+    const tryLine = cur ? cur + ' ' + w : w;
+    if (ctx.measureText(tryLine).width <= maxW) { cur = tryLine; continue; }
+    if (cur) lines.push(cur);
+    cur = w;
+    while (ctx.measureText(cur).width > maxW && cur.length > 1) {   // break very long words
+      wrapLines.broke = true;
+      let cut = cur.length - 1;
+      while (cut > 1 && ctx.measureText(cur.slice(0, cut)).width > maxW) cut--;
+      lines.push(cur.slice(0, cut)); cur = cur.slice(cut);
+    }
+  }
+  if (cur) lines.push(cur);
+  if (lines.length > maxLines) {
+    lines.length = maxLines;
+    let last = lines[maxLines - 1];
+    while (last.length > 1 && ctx.measureText(last + '…').width > maxW) last = last.slice(0, -1);
+    lines[maxLines - 1] = last + '…';
+  }
+  return lines;
+}
+
+function drawSession(s, now) {
+  const st = STATE[s.state] || STATE.idle;
+  const c = hexRGB(st.color);
+  bg('#12151b', '#08090c');
+
+  if (s.state !== 'idle') {   // soft glow from the top in the state color
+    const g = ctx.createRadialGradient(SIZE / 2, -10, 0, SIZE / 2, -10, SIZE);
+    g.addColorStop(0, rgb(c, 0.30)); g.addColorStop(1, rgb(c, 0));
+    ctx.fillStyle = g; ctx.fillRect(0, 0, SIZE, SIZE);
+  }
+  if (s.state === 'question' || s.state === 'done') {   // these need you → framed
+    ctx.strokeStyle = rgb(c, 0.9); ctx.lineWidth = 4;
+    roundRect(3, 3, SIZE - 6, SIZE - 6, 16); ctx.stroke();
+  }
+
+  // status dot (+ spinner while running)
+  const dx = 21, dy = 22;
+  ctx.shadowColor = st.color; ctx.shadowBlur = s.state === 'idle' ? 0 : 14;
+  ctx.fillStyle = st.color;
+  ctx.beginPath(); ctx.arc(dx, dy, 7, 0, Math.PI * 2); ctx.fill();
+  ctx.shadowBlur = 0;
+  if (s.state === 'running') {
+    const a = (now / 1000) * 2.2 % (Math.PI * 2);
+    ctx.strokeStyle = rgb(c, 0.85); ctx.lineWidth = 2.5;
+    ctx.beginPath(); ctx.arc(dx, dy, 12, a, a + Math.PI * 1.25); ctx.stroke();
+  }
+  ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+  ctx.font = `800 14px 'Segoe UI', sans-serif`;
+  ctx.fillStyle = s.state === 'idle' ? 'rgba(255,255,255,0.4)' : st.color;
+  ctx.fillText(st.label, 39, dy + 1);
+
+  // session name, as you named it in Claude
+  let size = 24, lines;
+  // biggest font that fits in ≤2 lines without splitting a word; else ≤3 lines at a smaller size
+  for (; size >= 14; size--) {
+    ctx.font = `700 ${size}px 'Segoe UI', sans-serif`;
+    lines = wrapLines(s.name, SIZE - 18, 3);
+    if (!wrapLines.broke && (lines.length <= 2 || size <= 18)) break;
+  }
+  ctx.font = `700 ${size}px 'Segoe UI', sans-serif`;
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillStyle = s.state === 'idle' ? 'rgba(255,255,255,0.72)' : '#ffffff';
+  const lh = size + 4;
+  const y0 = 80 - (lines.length - 1) * lh / 2;
+  lines.forEach((l, i) => ctx.fillText(l, SIZE / 2, y0 + i * lh));
+
+  // footer: what it needs / agents / how long
+  if (s.state === 'question') footer(s.question === 'ExitPlanMode' ? 'approve plan' : s.question ? 'needs answer' : 'needs you', st.color);
+  else if (s.agents && s.agents.length) footer('◆ ' + s.agents.length + (s.agents.length === 1 ? ' agent' : ' agents'), '#a78bfa');
+  else footer(ago(s.since));
 }
 
 // ── Starfield screensaver tile ──
@@ -209,29 +432,28 @@ function renderStarTile(context) {
   const t = tiles[context];
   if (!t) return;
   try {
-  if (!ctx) { log('NO CTX canvas=' + (!!canvas)); return; }
-  ctx.fillStyle = '#05060a';
-  ctx.fillRect(0, 0, SIZE, SIZE);
-  const cx = SIZE / 2, cy = SIZE / 2;
-  for (const s of t.stars) {
-    s.z -= 7;
-    if (s.z < 8) { s.z = SIZE + 20; s.x = (Math.random() - 0.5) * SIZE; s.y = (Math.random() - 0.5) * SIZE; }
-    const k = 90 / s.z;
-    const px = cx + s.x * k, py = cy + s.y * k;
-    if (px < 0 || px > SIZE || py < 0 || py > SIZE) continue;
-    const depth = 1 - s.z / (SIZE + 20);
-    const r = Math.max(0.5, depth * 2.4);
-    ctx.beginPath();
-    ctx.arc(px, py, r, 0, Math.PI * 2);
-    ctx.fillStyle = `rgba(200,214,255,${(depth * s.b).toFixed(2)})`;
-    ctx.fill();
-  }
-  if (!reachable) {
-    ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
-    ctx.font = `500 12px 'Segoe UI', sans-serif`;
-    ctx.fillStyle = 'rgba(255,255,255,0.25)';
-    ctx.fillText('offline', SIZE / 2, SIZE - 6);
-  }
-  setImage(context, canvas.toDataURL('image/png'));
+    ctx.fillStyle = '#05060a';
+    ctx.fillRect(0, 0, SIZE, SIZE);
+    const cx = SIZE / 2, cy = SIZE / 2;
+    for (const s of t.stars) {
+      s.z -= 7;
+      if (s.z < 8) { s.z = SIZE + 20; s.x = (Math.random() - 0.5) * SIZE; s.y = (Math.random() - 0.5) * SIZE; }
+      const k = 90 / s.z;
+      const px = cx + s.x * k, py = cy + s.y * k;
+      if (px < 0 || px > SIZE || py < 0 || py > SIZE) continue;
+      const depth = 1 - s.z / (SIZE + 20);
+      const r = Math.max(0.5, depth * 2.4);
+      ctx.beginPath();
+      ctx.arc(px, py, r, 0, Math.PI * 2);
+      ctx.fillStyle = `rgba(200,214,255,${(depth * s.b).toFixed(2)})`;
+      ctx.fill();
+    }
+    if (!reachable && !hasData) {
+      ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
+      ctx.font = `500 12px 'Segoe UI', sans-serif`;
+      ctx.fillStyle = 'rgba(255,255,255,0.25)';
+      ctx.fillText('offline', SIZE / 2, SIZE - 6);
+    }
+    setImage(context, canvas.toDataURL('image/png'));
   } catch (e) { log('renderStarTile ERR ' + (e && (e.message || e))); }
 }
