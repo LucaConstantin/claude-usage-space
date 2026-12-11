@@ -322,38 +322,6 @@ html, body {
   background: rgba(255, 255, 255, 0.08);
 }
 
-/* ── Money Mode ── */
-.usage-pct.money-mode {
-  font-family: 'JetBrains Mono', monospace;
-  font-size: clamp(64px, 12vw, 280px);
-  font-weight: 500;
-  letter-spacing: 0.01em;
-  text-shadow:
-    0 0 60px rgba(255, 255, 255, 0.06),
-    0 0 120px rgba(255, 255, 255, 0.03);
-}
-
-.money-digit {
-  display: inline-block;
-  transition: transform 0.15s cubic-bezier(0.2, 0, 0.2, 1),
-              opacity 0.15s ease;
-  will-change: transform;
-}
-
-.money-sep {
-  display: inline-block;
-  opacity: 0.35;
-}
-
-.money-cents {
-  font-size: 0.4em;
-  opacity: 0.45;
-  vertical-align: super;
-  margin-left: 0.02em;
-  font-weight: 300;
-  transition: opacity 0.3s ease;
-}
-
 /* ── Multi-Account Split View ── */
 .multi-view {
   position: relative;
@@ -471,54 +439,6 @@ html, body {
 .acct-meta-row b { color: rgba(255, 255, 255, 0.82); font-weight: 400; }
 
 .acct-card.error .acct-pct { font-size: calc(clamp(18px, 2.2vw, 30px) * var(--font-scale, 1)); color: rgba(248, 113, 113, 0.8); }
-
-/* editable account name in settings */
-.acct-manage-row .acct-name-input {
-  flex: 1;
-  min-width: 0;
-  background: rgba(255, 255, 255, 0.04);
-  border: 1px solid transparent;
-  border-radius: 6px;
-  color: rgba(255, 255, 255, 0.85);
-  font-family: inherit;
-  font-size: 13px;
-  padding: 4px 8px;
-}
-.acct-manage-row .acct-name-input:focus {
-  outline: none;
-  border-color: rgba(255, 255, 255, 0.2);
-  background: rgba(255, 255, 255, 0.07);
-}
-
-/* ── Accounts management (settings) ── */
-.acct-manage { display: flex; flex-direction: column; gap: 8px; margin: 8px 0; }
-.acct-manage-row {
-  display: flex; flex-direction: column; gap: 5px;
-  padding: 9px 10px; border-radius: 10px; background: rgba(255, 255, 255, 0.03);
-  font-size: 13px; color: rgba(255, 255, 255, 0.75);
-}
-.acct-row-top { display: flex; align-items: center; gap: 8px; }
-.acct-dot {
-  width: 8px; height: 8px; border-radius: 50%; flex: 0 0 auto;
-  box-shadow: 0 0 8px currentColor;
-}
-.acct-row-detail {
-  font-family: 'JetBrains Mono', monospace;
-  font-size: 11px; color: rgba(255, 255, 255, 0.42);
-  letter-spacing: 0.03em; padding-left: 16px;
-}
-.acct-manage-row .acct-remove {
-  background: none; border: none; color: rgba(248, 113, 113, 0.7); cursor: pointer;
-  font-size: 16px; line-height: 1; padding: 2px 6px; border-radius: 6px; flex: 0 0 auto;
-}
-.acct-manage-row .acct-remove:hover { background: rgba(248, 113, 113, 0.12); color: #f87171; }
-.add-account-btn {
-  width: 100%; margin-top: 4px; padding: 9px; border-radius: 8px;
-  border: 1px dashed rgba(255, 255, 255, 0.18); background: rgba(255, 255, 255, 0.02);
-  color: rgba(255, 255, 255, 0.7); font-size: 13px; cursor: pointer; transition: all 0.2s;
-}
-.add-account-btn:hover { background: rgba(255, 255, 255, 0.06); border-color: rgba(255, 255, 255, 0.3); }
-.add-account-btn:disabled { opacity: 0.5; cursor: default; }
 
 /* ── Session-Reset Celebration Banner ── */
 .reset-banner {
@@ -716,81 +636,6 @@ html, body {
 .ctrl-btn:hover::after {
   opacity: 1;
   transform: translateX(-50%) translateY(0);
-}
-
-/* ── Reset Confirm Overlay ── */
-.confirm-overlay {
-  position: fixed;
-  inset: 0;
-  z-index: 100;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: rgba(0, 0, 0, 0.7);
-  backdrop-filter: blur(8px);
-  animation: fade-in 0.2s ease-out;
-}
-
-.confirm-box {
-  text-align: center;
-  padding: 36px 44px;
-  background: rgba(20, 20, 20, 0.95);
-  border: 1px solid rgba(248, 113, 113, 0.2);
-  border-radius: 20px;
-  max-width: 360px;
-}
-
-.confirm-title {
-  font-size: 18px;
-  font-weight: 500;
-  color: #fff;
-  margin-bottom: 8px;
-}
-
-.confirm-text {
-  font-size: 13px;
-  color: rgba(255, 255, 255, 0.4);
-  margin-bottom: 24px;
-  line-height: 1.5;
-}
-
-.confirm-buttons {
-  display: flex;
-  gap: 12px;
-  justify-content: center;
-}
-
-.confirm-cancel {
-  padding: 10px 24px;
-  background: rgba(255, 255, 255, 0.06);
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  border-radius: 10px;
-  color: rgba(255, 255, 255, 0.6);
-  font-family: 'Space Grotesk', sans-serif;
-  font-size: 13px;
-  cursor: pointer;
-  transition: all 0.2s;
-}
-
-.confirm-cancel:hover {
-  background: rgba(255, 255, 255, 0.1);
-  color: #fff;
-}
-
-.confirm-danger {
-  padding: 10px 24px;
-  background: rgba(248, 113, 113, 0.15);
-  border: 1px solid rgba(248, 113, 113, 0.3);
-  border-radius: 10px;
-  color: #f87171;
-  font-family: 'Space Grotesk', sans-serif;
-  font-size: 13px;
-  cursor: pointer;
-  transition: all 0.2s;
-}
-
-.confirm-danger:hover {
-  background: rgba(248, 113, 113, 0.25);
 }
 
 /* ── Out of Usage - Red Corner Pulse ── */
@@ -1271,3 +1116,58 @@ body.settings-open .live-panel { display: none; }
 .lp-idle { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
 .lp-idle .lp-chat { padding: 8px 12px; }
 .lp-idle .lp-chat-state { -webkit-line-clamp: 1; }
+
+/* ChatGPT accounts — kept apart from Claude, ChatGPT green accent */
+.lp-gpt { display: flex; flex-direction: column; gap: 8px; }
+.lp-gpt-add { font: 600 10px 'Space Grotesk', sans-serif; letter-spacing: .06em; color: #10a37f; background: rgba(16,163,127,.1); border: 1px solid rgba(16,163,127,.35); border-radius: 999px; padding: 2px 9px; cursor: pointer; transition: background .2s; }
+.lp-gpt-add:hover { background: rgba(16,163,127,.22); }
+.lp-gpt-add:disabled { opacity: .6; cursor: default; }
+.lp-gpt-empty { font-size: 12px; color: rgba(255,255,255,.38); padding: 10px 12px; border: 1px dashed rgba(255,255,255,.1); border-radius: 12px; }
+.lp-gpt-empty b { color: #10a37f; font-weight: 600; }
+.lp-gpt-card { position: relative; padding: 10px 13px 11px; border-radius: 14px; cursor: pointer;
+  background: linear-gradient(180deg, rgba(16,163,127,.08), rgba(16,163,127,.02)); border: 1px solid rgba(16,163,127,.2);
+  transition: border-color .2s, transform .2s; }
+.lp-gpt-card:hover { border-color: rgba(16,163,127,.5); transform: translateY(-1px); }
+.lp-gpt-card.limited { border-color: rgba(248,113,113,.55); }
+.lp-gpt-x { position: absolute; top: 6px; right: 8px; width: 18px; height: 18px; border: 0; border-radius: 50%; background: transparent; color: rgba(255,255,255,.25); font-size: 14px; line-height: 18px; padding: 0; cursor: pointer; opacity: 0; transition: opacity .2s, color .2s; }
+.lp-gpt-card:hover .lp-gpt-x { opacity: 1; }
+.lp-gpt-x:hover { color: #f87171; }
+.lp-gpt-top { display: flex; align-items: center; gap: 7px; padding-right: 18px; }
+.lp-gpt-name { font: 600 13px 'Space Grotesk', sans-serif; color: rgba(255,255,255,.88); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lp-gpt-plan { font: 700 9px 'Space Grotesk', sans-serif; letter-spacing: .1em; text-transform: uppercase; color: #10a37f; border: 1px solid rgba(16,163,127,.4); border-radius: 5px; padding: 1px 5px; }
+.lp-gpt-row { display: flex; align-items: baseline; gap: 8px; margin-top: 4px; }
+.lp-gpt-val { font: 700 26px 'Space Grotesk', sans-serif; line-height: 1.1; }
+.lp-gpt-lbl { font: 600 9px 'Space Grotesk', sans-serif; letter-spacing: .24em; color: rgba(255,255,255,.35); }
+.lp-gpt-bar { height: 4px; border-radius: 4px; background: rgba(255,255,255,.07); overflow: hidden; margin: 6px 0 6px; }
+.lp-gpt-bar i { display: block; height: 100%; border-radius: 4px; transition: width .6s; }
+.lp-gpt-sub { font: 11px 'JetBrains Mono', monospace; color: rgba(255,255,255,.4); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lp-gpt-sub b { color: #f87171; font-weight: 700; }
+.lp-gpt-model { display: flex; align-items: center; gap: 7px; margin-top: 7px; padding-top: 7px; border-top: 1px solid rgba(16,163,127,.12); font: 600 11px 'Space Grotesk', sans-serif; color: rgba(255,255,255,.75); }
+.lp-gpt-model i { width: 7px; height: 7px; border-radius: 50%; background: #10a37f; box-shadow: 0 0 10px rgba(16,163,127,.8); }
+.lp-gpt-model span { margin-left: auto; font: 11px 'JetBrains Mono', monospace; color: #10a37f; }
+.lp-gpt-model.off i { background: #f87171; box-shadow: 0 0 10px rgba(248,113,113,.7); }
+.lp-gpt-model.off span { color: #f87171; }
+
+/* ChatGPT card on the home screen */
+.acct-card.gpt { border-color: rgba(16,163,127,.28); background: linear-gradient(180deg, rgba(16,163,127,.07), rgba(16,163,127,.015)); cursor: pointer; transition: border-color .25s, transform .25s; }
+.acct-card.gpt:hover { border-color: rgba(16,163,127,.55); transform: translateY(-2px); }
+.acct-gpt-badge { display: inline-block; margin-right: .7em; padding: .15em .55em; border-radius: 6px; font-size: .62em; font-weight: 700; letter-spacing: .12em; color: #10a37f; border: 1px solid rgba(16,163,127,.45); vertical-align: .18em; text-transform: none; }
+
+/* Claude accounts in Mission Control */
+.lp-accts { display: flex; flex-direction: column; gap: 6px; }
+.lp-acct { display: flex; align-items: center; gap: 9px; padding: 8px 10px 8px 12px; border-radius: 12px; background: rgba(255,255,255,.025); border: 1px solid rgba(255,255,255,.06); transition: border-color .2s; }
+.lp-acct:hover { border-color: rgba(255,255,255,.14); }
+.lp-acct-dot { flex: 0 0 auto; width: 8px; height: 8px; border-radius: 50%; background: rgba(255,255,255,.2); }
+.lp-acct-name { flex: 1; min-width: 0; background: transparent; border: 1px solid transparent; border-radius: 6px; padding: 3px 6px; margin-left: -6px; font: 600 13px 'Space Grotesk', sans-serif; color: rgba(255,255,255,.88); outline: none; text-overflow: ellipsis; }
+.lp-acct-name:hover { border-color: rgba(255,255,255,.08); }
+.lp-acct-name:focus { border-color: rgba(255,255,255,.22); background: rgba(255,255,255,.04); }
+.lp-acct-meta { display: flex; align-items: baseline; gap: 8px; font: 11px 'JetBrains Mono', monospace; color: rgba(255,255,255,.35); white-space: nowrap; }
+.lp-acct-meta b { font: 700 14px 'Space Grotesk', sans-serif; }
+.lp-acct-x { width: 18px; height: 18px; border: 0; border-radius: 50%; background: transparent; color: rgba(255,255,255,.22); font-size: 14px; line-height: 18px; padding: 0; cursor: pointer; opacity: 0; transition: opacity .2s, color .2s; }
+.lp-acct:hover .lp-acct-x { opacity: 1; }
+.lp-acct-x:hover { color: #f87171; }
+.lp-claude-add { color: #d4a27f; background: rgba(212,162,127,.1); border-color: rgba(212,162,127,.35); }
+.lp-claude-add:hover { background: rgba(212,162,127,.2); }
+.lp-chip { font: 600 10px 'Space Grotesk', sans-serif; letter-spacing: .06em; color: rgba(255,255,255,.4); background: transparent; border: 1px solid rgba(255,255,255,.12); border-radius: 999px; padding: 2px 9px; cursor: pointer; transition: all .2s; }
+.lp-chip:hover { color: rgba(255,255,255,.7); }
+.lp-chip.on { color: #fff; border-color: rgba(255,255,255,.35); background: rgba(255,255,255,.08); }

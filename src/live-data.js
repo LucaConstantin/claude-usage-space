@@ -304,9 +304,11 @@ function markSeen(id) {
 
 let accountsRef = () => [];
 function setAccountsProvider(fn) { accountsRef = fn; }
+let gptRef = () => [];
+function setGptProvider(fn) { gptRef = fn; }
 
 function snapshot() {
-  return { accounts: accountsRef(), sessions, sys: { ...sys }, ts: Date.now() };
+  return { accounts: accountsRef(), gpt: gptRef(), sessions, sys: { ...sys }, ts: Date.now() };
 }
 
 let timers = [];
@@ -324,4 +326,4 @@ function stop() {
   if (gpuProc) { try { gpuProc.kill(); } catch (e) {} gpuProc = null; }
 }
 
-module.exports = { start, stop, snapshot, onChange, markSeen, emit, setAccountsProvider };
+module.exports = { start, stop, snapshot, onChange, markSeen, emit, setAccountsProvider, setGptProvider };

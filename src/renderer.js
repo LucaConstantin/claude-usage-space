@@ -5,10 +5,6 @@
 const canvas = document.getElementById('starfield');
 const ctx = canvas.getContext('2d');
 
-// Separate, never-shaken layer for the session-history graph
-const overlayCanvas = document.getElementById('overlayCanvas');
-const octx = overlayCanvas.getContext('2d');
-
 // Offscreen buffer holding ONLY the star layer, with a partial fade so stars
 // keep a motion-blur trail (longer on the beat). Glow effects are drawn on the
 // main canvas instead, which is cleared each frame so they never smear.
@@ -50,12 +46,6 @@ window.addEventListener('mousemove', (e) => {
   pointerTX = (e.clientX / window.innerWidth - 0.5) * 2;
   pointerTY = (e.clientY / window.innerHeight - 0.5) * 2;
 });
-
-// ── Session history: peak utilization (%) of past 5h sessions ──
-let historyEnabled = localStorage.getItem('historyEnabled') !== 'false';
-let sessionHistory = [];
-try { sessionHistory = JSON.parse(localStorage.getItem('sessionHistory') || '[]'); } catch { sessionHistory = []; }
-let sessionPeak = parseFloat(localStorage.getItem('sessionPeak')) || 0;
 
 // ── Comet system ──
 let comets = [];
@@ -161,14 +151,6 @@ function resizeCanvas() {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
-  // Overlay matches the starfield resolution, also drawn in logical pixels
-  overlayCanvas.width = canvas.width;
-  overlayCanvas.height = canvas.height;
-  overlayCanvas.style.width = viewW + 'px';
-  overlayCanvas.style.height = viewH + 'px';
-  octx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  octx.imageSmoothingEnabled = true;
-  octx.imageSmoothingQuality = 'high';
   // Star trail buffer (same resolution, logical-pixel drawing)
   starBuffer.width = canvas.width;
   starBuffer.height = canvas.height;
@@ -711,94 +693,6 @@ function drawLightning() {
   ctx.restore();
 }
 
-// ── Session History Graph (elegant, centered, themed) ──
-
-function drawHistoryGraph() {
-  // Drawn on the overlay layer, which is never shaken by the beat — so it
-  // stays perfectly fixed. Clear it every frame (even when hidden).
-  octx.clearRect(0, 0, viewW, viewH);
-
-  if (!historyEnabled || settingsOpen) return;
-  const data = sessionHistory.slice(-14);   // last N sessions, kept readable
-  const n = data.length;
-  if (n === 0) return;
-
-  const w = viewW - lpOffset;   // center in the space left of Mission Control
-  const h = viewH;
-  const gc = getAccentRGB();
-  const col = (a) => `rgba(${gc.r}, ${gc.g}, ${gc.b}, ${a})`;
-
-  // Centered, not full width
-  const chartW = Math.min(w * 0.6, 760);
-  const left = (w - chartW) / 2;
-  const baseY = h - 54;                      // baseline, with room for caption
-  const maxH = Math.min(h * 0.15, 120);
-  const slot = chartW / n;
-  const barW = Math.min(slot * 0.34, 13);
-
-  octx.save();
-  octx.textAlign = 'center';
-  octx.textBaseline = 'alphabetic';
-
-  // Whisper-faint baseline that fades out at both ends
-  const baseGrad = octx.createLinearGradient(left, 0, left + chartW, 0);
-  baseGrad.addColorStop(0, col(0));
-  baseGrad.addColorStop(0.5, col(0.10));
-  baseGrad.addColorStop(1, col(0));
-  octx.strokeStyle = baseGrad;
-  octx.lineWidth = 1;
-  octx.beginPath();
-  octx.moveTo(left, baseY + 0.5);
-  octx.lineTo(left + chartW, baseY + 0.5);
-  octx.stroke();
-
-  for (let i = 0; i < n; i++) {
-    const v = Math.min(100, Math.max(0, data[i].peak));
-    const cx = left + slot * (i + 0.5);
-    const barH = Math.max((v / 100) * maxH, 2);
-    const y = baseY - barH;
-    const isLast = i === n - 1;
-
-    // Bar: soft column that dissolves completely into the background at its base
-    const g = octx.createLinearGradient(0, y, 0, baseY);
-    g.addColorStop(0, col(isLast ? 0.55 : 0.26));
-    g.addColorStop(0.55, col(isLast ? 0.18 : 0.09));
-    g.addColorStop(1, col(0));
-    octx.fillStyle = g;
-    const r = Math.min(barW / 2, 4);
-    octx.beginPath();
-    octx.roundRect(cx - barW / 2, y, barW, barH, [r, r, 0, 0]);
-    octx.fill();
-
-    // Soft glowing cap on top of the bar
-    octx.fillStyle = col(isLast ? 0.95 : 0.55);
-    octx.shadowColor = col(0.7);
-    octx.shadowBlur = isLast ? 14 : 6;
-    octx.beginPath();
-    octx.roundRect(cx - barW / 2, y, barW, 1.6, 0.8);
-    octx.fill();
-    octx.shadowBlur = 0;
-
-    // Value label above the bar (latest one brighter)
-    octx.fillStyle = col(isLast ? 0.85 : 0.38);
-    octx.font = `${isLast ? 600 : 400} 10px "JetBrains Mono", monospace`;
-    octx.fillText(`${v}%`, cx, y - 7);
-  }
-
-  // Captions under the baseline
-  octx.shadowBlur = 0;
-  octx.font = '500 8px "Space Grotesk", sans-serif';
-  octx.letterSpacing = '2.5px';
-  octx.fillStyle = col(0.22);
-  octx.textAlign = 'left';
-  octx.fillText('SESSION HISTORY', left, baseY + 18);
-  octx.textAlign = 'right';
-  octx.fillText(`PEAK · LAST ${n}`, left + chartW, baseY + 18);
-  octx.letterSpacing = '0px';
-
-  octx.restore();
-}
-
 // ── Film grain / dither overlay ──
 // A faint static noise layer that breaks up gradient banding on large hi-res
 // screens, giving the smooth, shader-like look of dithered rendering.
@@ -835,7 +729,6 @@ function animateStarfield() {
   applyShockwaveToStars();
   updateStars();
   drawStars();
-  drawHistoryGraph();
   updateAndDrawComets();
   updateAndDrawShockwaves();
   updateAndDrawParticles();
@@ -891,40 +784,17 @@ let countdownInterval = null;
 let autoRefreshInterval = null;
 let isFetching = false;
 let showWeekly = localStorage.getItem('showWeekly') === 'true';
-let moneyMode = localStorage.getItem('moneyMode') === 'true';
 let multiAccount = localStorage.getItem('multiAccount') === 'true';
 let accounts = [];        // [{ id, label, organizationId }]
 let multiUsage = [];      // last fetched per-account usage for the split view
-let acctTrack = {};       // id -> { last, peak } for detecting per-account session resets
 // musicEnabled is declared near the top (read early by the render loop)
 
-// Money mode state - accumulates across sessions
-let totalMoney = parseFloat(localStorage.getItem('totalMoney')) || 0;
-let lastSessionPct = parseFloat(localStorage.getItem('lastSessionPct')) || 0;
-let displayedMoney = totalMoney;
-let targetMoney = totalMoney;
-let burnRate = 0;
-let lastPct = 0;
-let lastPctTime = 0;
-let moneyTickRunning = false;
-
-// Per-session estimates are expressed PER PRO TIER and scaled by the detected
-// plan factor (Max 5x → ×5, Max 20x → ×20). The claude.ai API only exposes
-// utilization %, not absolute token/$ budgets — so these stay estimates, but
-// plan-accurate ones once the subscription tier is detected.
 let plan = null;                          // { key, label, factor, tier } from the API
-const PRO_COST_PER_SESSION = 90;          // ~$ of real API compute for a full Pro session
-let COST_PER_SESSION = parseFloat(localStorage.getItem('costPerSession')) || PRO_COST_PER_SESSION;
+function applyPlan(p) { if (p && p.factor) plan = p; }
+let lastSessionPct = parseFloat(localStorage.getItem('lastSessionPct')) || 0;   // for reset detection
 
-// Apply a detected plan: auto-scale the cost budget to the tier unless the user
-// set their own value in settings.
-function applyPlan(p) {
-  if (!p || !p.factor) return;
-  plan = p;
-  if (!localStorage.getItem('costPerSession')) {
-    COST_PER_SESSION = Math.round(PRO_COST_PER_SESSION * p.factor);
-  }
-}
+// one-time cleanup of the removed money / history features
+['moneyMode', 'totalMoney', 'costPerSession', 'historyEnabled', 'sessionHistory', 'sessionPeak'].forEach(k => localStorage.removeItem(k));
 
 const WARN = 75;
 const DANGER = 90;
@@ -956,9 +826,6 @@ async function init() {
   // Restore saved toggle states
   if (showWeekly) {
     dom.weeklySection.style.display = 'block';
-  }
-  if (moneyMode) {
-    applyMoneyMode();
   }
   if (musicEnabled) {
     startMediaPolling();
@@ -1023,37 +890,6 @@ function setupEvents() {
   });
 }
 
-function showResetConfirm() {
-  const overlay = document.createElement('div');
-  overlay.className = 'confirm-overlay';
-  overlay.innerHTML = `
-    <div class="confirm-box">
-      <div class="confirm-title">Reset spending counter?</div>
-      <div class="confirm-text">This will reset your accumulated total of $${formatMoney(totalMoney)} back to zero. This cannot be undone.</div>
-      <div class="confirm-buttons">
-        <button class="confirm-cancel" id="confirmCancel">Cancel</button>
-        <button class="confirm-danger" id="confirmReset">Reset</button>
-      </div>
-    </div>
-  `;
-  document.body.appendChild(overlay);
-
-  document.getElementById('confirmCancel').addEventListener('click', () => overlay.remove());
-  overlay.addEventListener('click', (e) => { if (e.target === overlay) overlay.remove(); });
-
-  document.getElementById('confirmReset').addEventListener('click', () => {
-    totalMoney = 0;
-    targetMoney = 0;
-    displayedMoney = 0;
-    lastSessionPct = 0;
-    burnRate = 0;
-    localStorage.setItem('totalMoney', '0');
-    localStorage.setItem('lastSessionPct', '0');
-    renderMoneyDisplay();
-    overlay.remove();
-  });
-}
-
 // ═══════════════════════════════════════════════
 // Color Picker
 // ═══════════════════════════════════════════════
@@ -1102,8 +938,7 @@ function getAccentRGB() {
 function applyFontSize(size) {
   fontSize = size;
   localStorage.setItem('fontSize', size);
-  const clamp = moneyMode ? 'clamp(64px, 12vw, 280px)'
-              : 'clamp(72px, 14vw, 320px)';
+  const clamp = 'clamp(72px, 14vw, 320px)';
   dom.sessionPct.style.fontSize = `calc(${size / 100} * ${clamp})`;
   document.documentElement.style.setProperty('--font-scale', size / 100);
 }
@@ -1159,30 +994,7 @@ function toggleSettings() {
       <div class="settings-title">Features${plan ? ` <span style="font-weight:400;color:rgba(255,255,255,0.3);font-size:11px;letter-spacing:0;">· ${plan.label}</span>` : ''}</div>
       <div class="settings-row"><span class="settings-label">Music Visualization</span><div class="toggle-switch${musicEnabled ? ' active' : ''}" data-toggle="music"></div></div>
       <div class="settings-row"><span class="settings-label">Bass Corner Glow</span><div class="toggle-switch${bassGlowEnabled ? ' active' : ''}" data-toggle="bassGlow"></div></div>
-      <div class="settings-row"><span class="settings-label">Money Mode</span><div class="toggle-switch${moneyMode ? ' active' : ''}" data-toggle="money"></div></div>
-      <div class="settings-row"><span class="settings-label">Usage History</span><div class="toggle-switch${historyEnabled ? ' active' : ''}" data-toggle="history"></div></div>
       <div class="settings-row"><span class="settings-label">Mission Control panel</span><div class="toggle-switch${livePanelOn ? ' active' : ''}" data-toggle="livePanel"></div></div>
-    </div>
-
-    <div class="settings-section">
-      <div class="settings-title">Accounts</div>
-      <div class="settings-row"><span class="settings-label">Multi-Account (split)</span><div class="toggle-switch${multiAccount ? ' active' : ''}" data-toggle="multi"></div></div>
-      <div class="acct-manage">
-        ${accounts.length ? accounts.map(a => {
-          const info = accInfo(a.id);
-          const sc = info ? severityRGB(info.session) : null;
-          const dot = sc ? `rgb(${sc.r},${sc.g},${sc.b})` : 'rgba(255,255,255,0.2)';
-          return `<div class="acct-manage-row" data-id="${a.id}">
-            <div class="acct-row-top">
-              <span class="acct-dot" data-dot="${a.id}" style="background:${dot};color:${dot}"></span>
-              <input class="acct-name-input" data-id="${a.id}" value="${escapeHtml(a.label)}" spellcheck="false" maxlength="40" />
-              <button class="acct-remove" data-remove="${a.id}" title="Remove">&times;</button>
-            </div>
-            <div class="acct-row-detail" data-detail="${a.id}">${accDetailText(a.id)}</div>
-          </div>`;
-        }).join('') : '<div class="settings-hint" style="font-size:11px;color:rgba(255,255,255,0.35);">No accounts yet.</div>'}
-      </div>
-      <button class="add-account-btn" id="addAccountBtn">+ Add account</button>
     </div>
 
     <div class="settings-section">
@@ -1212,28 +1024,6 @@ function toggleSettings() {
         <input type="range" class="font-size-slider" min="50" max="200" step="5" value="${fontSize}" />
       </div>
     </div>`;
-
-  if (moneyMode) {
-    html += `
-    <div class="settings-section">
-      <div class="settings-title">Money Config</div>
-      <div class="settings-row" style="gap:8px;">
-        <span class="settings-label" style="white-space:nowrap;">$/session</span>
-        <div class="color-hex-row" style="flex:1;">
-          <input type="number" class="color-hex-input rate-input" value="${COST_PER_SESSION}" min="1" step="50" style="width:80px;" />
-          <button class="color-apply-btn rate-apply">Set</button>
-        </div>
-      </div>
-      <div class="settings-row" style="gap:8px;">
-        <span class="settings-label" style="white-space:nowrap;">Start $</span>
-        <div class="color-hex-row" style="flex:1;">
-          <input type="number" class="color-hex-input start-input" value="${totalMoney.toFixed(2)}" min="0" step="10" style="width:80px;" />
-          <button class="color-apply-btn start-apply">Set</button>
-        </div>
-      </div>
-      <button class="settings-action-btn danger" id="settingsResetMoney" style="width:100%;margin-top:8px;">Reset Spending Counter</button>
-    </div>`;
-  }
 
   html += `
     <div class="settings-section">
@@ -1269,21 +1059,6 @@ function toggleSettings() {
       } else if (key === 'bassGlow') {
         bassGlowEnabled = on;
         localStorage.setItem('bassGlowEnabled', on);
-      } else if (key === 'history') {
-        historyEnabled = on;
-        localStorage.setItem('historyEnabled', on);
-      } else if (key === 'money') {
-        moneyMode = on;
-        localStorage.setItem('moneyMode', on);
-        applyMoneyMode();
-        if (on) { targetMoney = totalMoney; displayedMoney = totalMoney; renderMoneyDisplay(); }
-        // Rebuild popup to show/hide money config
-        settingsPopup.remove(); settingsPopup = null; toggleSettings();
-      } else if (key === 'multi') {
-        multiAccount = on;
-        localStorage.setItem('multiAccount', on);
-        applyMultiAccount(on);
-        refreshUsage();
       } else if (key === 'livePanel') {
         livePanelOn = on;
         localStorage.setItem('livePanel', on);
@@ -1341,109 +1116,6 @@ function toggleSettings() {
     applyFontSize(val);
   });
 
-  // ── Money config ──
-  const rateApply = popup.querySelector('.rate-apply');
-  if (rateApply) {
-    const rateInput = popup.querySelector('.rate-input');
-    rateApply.addEventListener('click', () => {
-      const val = parseFloat(rateInput.value);
-      if (val > 0) { COST_PER_SESSION = val; localStorage.setItem('costPerSession', val); }
-    });
-    rateInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') rateApply.click(); });
-  }
-
-  const startApply = popup.querySelector('.start-apply');
-  if (startApply) {
-    const startInput = popup.querySelector('.start-input');
-    startApply.addEventListener('click', () => {
-      const val = parseFloat(startInput.value);
-      if (!isNaN(val) && val >= 0) {
-        totalMoney = val; targetMoney = val; displayedMoney = val;
-        localStorage.setItem('totalMoney', val.toFixed(4));
-        if (moneyMode) renderMoneyDisplay();
-      }
-    });
-    startInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') startApply.click(); });
-  }
-
-  const resetBtn = popup.querySelector('#settingsResetMoney');
-  if (resetBtn) resetBtn.addEventListener('click', () => { settingsPopup.remove(); settingsPopup = null; showResetConfirm(); });
-
-  // ── Accounts management ──
-  const addBtn = popup.querySelector('#addAccountBtn');
-  if (addBtn) {
-    addBtn.addEventListener('click', async () => {
-      addBtn.disabled = true;
-      addBtn.textContent = 'Opening login…';
-      try {
-        const res = await window.electronAPI.addAccount();
-        if (res && res.success) {
-          accounts = await window.electronAPI.listAccounts();
-          settingsPopup.remove(); settingsPopup = null; toggleSettings();  // rebuild list, keep planet
-          refreshUsage();
-          return;
-        }
-        addBtn.textContent = (res && res.error) || 'Failed';
-      } catch (e) {
-        addBtn.textContent = 'Failed';
-      }
-      addBtn.disabled = false;
-      setTimeout(() => { if (addBtn.isConnected) addBtn.textContent = '+ Add account'; }, 2500);
-    });
-  }
-  popup.querySelectorAll('.acct-remove').forEach(btn => {
-    btn.addEventListener('click', async () => {
-      const id = btn.dataset.remove;
-      const res = await window.electronAPI.removeAccount(id);
-      accounts = (res && res.accounts) || await window.electronAPI.listAccounts();
-      settingsPopup.remove(); settingsPopup = null;
-      if (!accounts.length) {
-        credentials = { sessionKey: null, organizationId: null };
-        stopAutoRefresh();
-        showScreen('login');
-        return;
-      }
-      toggleSettings();
-      refreshUsage();
-    });
-  });
-  popup.querySelectorAll('.acct-name-input').forEach(input => {
-    const commit = async () => {
-      const id = input.dataset.id;
-      const label = input.value.trim();
-      if (!label) return;
-      const acc = accounts.find(a => a.id === id);
-      if (acc && acc.label === label) return;
-      if (acc) acc.label = label;
-      await window.electronAPI.renameAccount(id, label);
-      if (multiAccount) renderMultiView(multiUsage);
-    };
-    input.addEventListener('blur', commit);
-    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') input.blur(); });
-  });
-
-  // Fetch fresh per-account details so each row shows plan + session/week %
-  if (accounts.length) {
-    (async () => {
-      try {
-        const list = await window.electronAPI.fetchAllUsage();
-        multiUsage = list;
-        if (!settingsPopup) return;
-        list.forEach(a => {
-          const detailEl = settingsPopup.querySelector(`.acct-row-detail[data-detail="${a.id}"]`);
-          const dotEl = settingsPopup.querySelector(`.acct-dot[data-dot="${a.id}"]`);
-          if (detailEl) detailEl.textContent = accDetailText(a.id, a.error);
-          const info = accInfo(a.id);
-          if (dotEl && info) {
-            const s = severityRGB(info.session);
-            dotEl.style.background = `rgb(${s.r},${s.g},${s.b})`;
-            dotEl.style.color = `rgb(${s.r},${s.g},${s.b})`;
-          }
-        });
-      } catch (e) {}
-    })();
-  }
-
   // ── Actions ──
   popup.querySelector('#settingsFullscreen').addEventListener('click', () => window.electronAPI.toggleFullscreen());
   popup.querySelector('#settingsLogout').addEventListener('click', async () => {
@@ -1467,181 +1139,17 @@ function toggleSettings() {
   setTimeout(() => document.addEventListener('click', closeHandler), 0);
 }
 
-// ═══════════════════════════════════════════════
-// Money Mode
-// ═══════════════════════════════════════════════
-
-function applyMoneyMode() {
-  if (moneyMode) {
-    dom.sessionBarWrap.style.display = 'none';
-    dom.usageLabel.textContent = 'TOTAL SPENT';
-    renderMoneyDisplay();
-    startMoneyTick();
-  } else {
-    dom.sessionBarWrap.style.display = '';
-    dom.usageLabel.textContent = weeklyLabel();
-    stopMoneyTick();
-    if (usageData) updateSessionUI();
-  }
-  // Re-apply font size for the correct mode
-  if (fontSize !== 100) applyFontSize(fontSize);
-}
-
-function formatMoney(amount) {
-  return amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-}
-
-function renderMoneyDisplay() {
-  const whole = Math.floor(displayedMoney);
-  const cents = Math.abs(displayedMoney % 1 * 100).toFixed(0).padStart(2, '0');
-  const wholeFormatted = whole.toLocaleString('en-US');
-
-  // Build digit spans for smooth individual digit transitions
-  const dollarStr = `$${wholeFormatted}`;
-  const centsStr = `.${cents}`;
-
-  let html = '';
-  for (const ch of dollarStr) {
-    if (ch >= '0' && ch <= '9') {
-      html += `<span class="money-digit">${ch}</span>`;
-    } else {
-      html += `<span class="money-sep">${ch}</span>`;
-    }
-  }
-  html += `<span class="money-cents">${centsStr}</span>`;
-
-  dom.sessionPct.innerHTML = html;
-  dom.sessionPct.className = 'usage-pct money-mode';
-}
-
-// Record the peak utilization of a session that just reset, into history
-function recordSessionEnd() {
-  if (sessionPeak >= 1) {
-    sessionHistory.push({ peak: Math.round(sessionPeak), t: Date.now() });
-    if (sessionHistory.length > 60) sessionHistory = sessionHistory.slice(-60);
-    localStorage.setItem('sessionHistory', JSON.stringify(sessionHistory));
-  }
-  sessionPeak = 0;
-  localStorage.setItem('sessionPeak', '0');
-}
-
-// Per-account session tracking for the combined history graph (multi-account).
-// All accounts' past sessions land in the SAME sessionHistory timeline.
-function recordMultiSession(id, pct) {
-  let t = acctTrack[id];
-  if (!t) { acctTrack[id] = { last: pct, peak: pct }; return; } // first sighting — no false reset
-  if (pct < t.last - 10) {
-    if (t.peak >= 1) {
-      sessionHistory.push({ peak: Math.round(t.peak), t: Date.now(), acc: id });
-      if (sessionHistory.length > 60) sessionHistory = sessionHistory.slice(-60);
-      localStorage.setItem('sessionHistory', JSON.stringify(sessionHistory));
-    }
-    t.peak = pct;
-  }
-  t.peak = Math.max(t.peak, pct);
-  t.last = pct;
-}
-
-// Called when new usage data arrives - accumulates cost and recalculates burn rate
+// Called when new usage data arrives - detects a session reset to celebrate it
 function onNewUsageData(newPct) {
-  const now = Date.now();
-
-  // Detect session reset (utilization dropped significantly)
-  if (newPct < lastSessionPct - 10) {
-    // Session reset happened - record the session that just ended (for history),
-    // its cost is already accumulated; start tracking the new session from current pct
-    recordSessionEnd();
-    lastSessionPct = 0;
-    // Celebrate the refuel — but not on the very first fetch of this run, which
-    // could just be stale saved state rather than a reset we actually witnessed.
-    if (!firstUsageFetch) celebrateReset();
-  }
-
-  // Track the peak utilization of the current session for the history graph
-  if (newPct > sessionPeak) {
-    sessionPeak = newPct;
-    localStorage.setItem('sessionPeak', sessionPeak.toFixed(2));
-  }
-
-  // Calculate delta cost since last known session percentage
-  if (newPct > lastSessionPct) {
-    const deltaPct = newPct - lastSessionPct;
-    const deltaMoney = deltaPct / 100 * COST_PER_SESSION;
-    totalMoney += deltaMoney;
-    localStorage.setItem('totalMoney', totalMoney.toFixed(4));
-  }
-
-  // Calculate burn rate for realtime ticking
-  if (lastPctTime > 0 && newPct > lastPct) {
-    const elapsed = (now - lastPctTime) / 1000;
-    const deltaPct = newPct - lastPct;
-    burnRate = (deltaPct / 100 * COST_PER_SESSION) / elapsed;
-  } else if (newPct <= lastPct) {
-    burnRate = 0;
-  }
-
+  // Session reset happened (utilization dropped significantly) — celebrate the refuel,
+  // but not on the very first fetch of this run, which could just be stale saved state.
+  if (newPct < lastSessionPct - 10 && !firstUsageFetch) celebrateReset();
   lastSessionPct = newPct;
-  localStorage.setItem('lastSessionPct', lastSessionPct.toFixed(4));
-  lastPct = newPct;
-  lastPctTime = now;
-  targetMoney = totalMoney;
-
-  // In money mode the tick loop handles smooth animation
-  // In pct mode we don't touch the display here (updateSessionUI does it)
+  localStorage.setItem('lastSessionPct', newPct.toFixed(4));
   updateCornerPulse(newPct);
   firstUsageFetch = false;
 }
 let firstUsageFetch = true;
-
-// Continuous tick - smooth lerp animation + burn rate between refreshes
-let lastTickTime = 0;
-const LERP_SPEED = 8; // Higher = faster catch-up (smooth exponential ease)
-
-function moneyTick(now) {
-  if (!moneyTickRunning) return;
-
-  if (lastTickTime > 0) {
-    const dt = (now - lastTickTime) / 1000;
-
-    // Cap dt to avoid huge jumps if tab was backgrounded
-    if (dt < 2) {
-      // Add burn rate to target (continuous spending estimate)
-      if (burnRate > 0) {
-        targetMoney += burnRate * dt;
-        totalMoney = targetMoney;
-      }
-
-      // Smooth lerp: displayedMoney chases targetMoney
-      const diff = targetMoney - displayedMoney;
-      if (Math.abs(diff) > 0.001) {
-        // Exponential ease-out - fast start, smooth finish
-        displayedMoney += diff * (1 - Math.exp(-LERP_SPEED * dt));
-        renderMoneyDisplay();
-      } else if (Math.abs(diff) > 0) {
-        // Snap when close enough to avoid infinite approach
-        displayedMoney = targetMoney;
-        renderMoneyDisplay();
-      }
-    }
-  }
-  lastTickTime = now;
-
-  requestAnimationFrame(moneyTick);
-}
-
-function startMoneyTick() {
-  if (moneyTickRunning) return;
-  moneyTickRunning = true;
-  lastTickTime = 0;
-  requestAnimationFrame(moneyTick);
-}
-
-function stopMoneyTick() {
-  moneyTickRunning = false;
-  lastTickTime = 0;
-  // Save accumulated total when stopping
-  localStorage.setItem('totalMoney', totalMoney.toFixed(4));
-}
 
 // ═══════════════════════════════════════════════
 // Auth
@@ -1730,15 +1238,13 @@ async function fetchUsageData() {
       // Scale token/cost budgets to the detected subscription plan
       if (usageData.plan) applyPlan(usageData.plan);
 
-      // Always track spending data regardless of mode
       onNewUsageData(newPct);
 
       // Always update timers (resets_at / countdown)
       updateTimers();
 
-      if (!moneyMode) {
-        updateSessionUI();
-      }
+      updateSessionUI();
+      renderPanelAccounts();
 
       if (showWeekly) updateWeeklyUI();
       startCountdown();
@@ -1798,12 +1304,6 @@ function accInfo(id) {
   };
 }
 
-function accDetailText(id, err) {
-  const info = accInfo(id);
-  if (info) return `${info.plan ? info.plan + ' · ' : ''}session ${info.session}% · week ${info.week}%`;
-  return err === 'SessionExpired' ? 'session expired — reconnect' : 'loading…';
-}
-
 // Smooth severity color: calm green → lime → amber → orange → red as usage climbs
 function severityRGB(pct) {
   const stops = [
@@ -1852,11 +1352,8 @@ async function fetchAllUsageData() {
   dom.statusLine.style.opacity = '1';
   try {
     multiUsage = await window.electronAPI.fetchAllUsage();
-    // Record each account's session peaks into the shared history timeline
-    for (const a of multiUsage) {
-      if (a.ok && a.data) recordMultiSession(a.id, Math.round(a.data.five_hour?.utilization || 0));
-    }
     renderMultiView(multiUsage);
+    renderPanelAccounts();
     startCountdown();
     autoEnrichNames();
     const now = new Date();
@@ -1939,13 +1436,56 @@ function renderMultiView(list) {
     mv.innerHTML = '<div class="acct-card error"><div class="acct-label"><span class="acct-name">No accounts</span></div><div class="acct-meta"><div class="acct-meta-row"><span>Add one in settings</span></div></div></div>';
     return;
   }
-  const ids = list.map(a => a.id).join(',');
+  const gpts = (liveSnap && liveSnap.gpt) || [];
+  const ids = list.map(a => a.id).concat(gpts.map(g => 'gpt:' + g.id)).join(',');
   if (mv.dataset.ids !== ids) {
     mv.dataset.ids = ids;
-    mv.innerHTML = list.map(cardSkeleton).join('');
+    mv.innerHTML = list.map(cardSkeleton).join('') + gpts.map(gptCardSkeleton).join('');
   }
   list.forEach(a => updateCard(mv, a));
+  gpts.forEach(g => updateGptCard(mv, g));
 }
+
+// ChatGPT accounts on the home screen — same card, ChatGPT-green accent
+function gptCardSkeleton(g) {
+  return `<div class="acct-card gpt" data-gpt="${escapeHtml(g.id)}" title="Open ChatGPT">
+      <div class="acct-label"><span class="acct-gpt-badge">ChatGPT</span><span class="acct-name">${escapeHtml(g.label)}</span><span class="acct-plan"></span></div>
+      <div class="acct-pct">&mdash;</div>
+      <div class="acct-bar"><div class="acct-bar-fill"></div></div>
+      <div class="acct-meta">
+        <div class="acct-meta-row"><span>Weekly resets</span><b class="acct-cd acct-wcd" data-resets="">&mdash;</b></div>
+      </div>
+    </div>`;
+}
+
+function updateGptCard(mv, g) {
+  const card = mv.querySelector(`.acct-card[data-gpt="${CSS.escape(g.id)}"]`);
+  if (!card) return;
+  card.querySelector('.acct-name').textContent = g.label;
+  card.querySelector('.acct-plan').textContent = g.plan ? ` · ${g.plan}` : '';
+  const pctEl = card.querySelector('.acct-pct');
+  const has = typeof g.week === 'number';
+  card.classList.toggle('error', !has && g.status !== 'loading');
+  if (!has) {
+    pctEl.textContent = g.status === 'loading' ? '…' : g.status === 'loggedOut' ? 'Signed out' : 'Unavailable';
+    pctEl.style.color = '';
+    return;
+  }
+  const sc = severityRGB(g.week);
+  pctEl.textContent = `${g.week}%`;
+  pctEl.style.color = `rgb(${sc.r}, ${sc.g}, ${sc.b})`;
+  const bar = card.querySelector('.acct-bar-fill');
+  bar.style.width = Math.min(g.week, 100) + '%';
+  bar.style.background = `rgba(${sc.r}, ${sc.g}, ${sc.b}, 0.8)`;
+  bar.style.boxShadow = `0 0 16px rgba(${sc.r}, ${sc.g}, ${sc.b}, 0.25)`;
+  const wcd = card.querySelector('.acct-wcd');
+  if (wcd.dataset.resets !== (g.weekResets || '')) { wcd.dataset.resets = g.weekResets || ''; wcd.textContent = formatCountdown(g.weekResets); }
+}
+
+document.getElementById('multiView').addEventListener('click', (e) => {
+  const c = e.target.closest('.acct-card.gpt');
+  if (c && window.electronAPI.gptOpen) window.electronAPI.gptOpen(c.dataset.gpt);
+});
 
 // ═══════════════════════════════════════════════
 // UI
@@ -2620,6 +2160,17 @@ function initLivePanel() {
           </div>`).join('')}
       </div>
     </div>
+    <div class="lp-section lp-acct-section">
+      <div class="lp-sec-title">Claude accounts <span class="lp-aside">
+        <button class="lp-chip" id="lpSplit" title="Show every account as its own card">split</button>
+        <button class="lp-gpt-add lp-claude-add" id="lpAcctAdd" title="Add a Claude account">+ add</button>
+      </span></div>
+      <div class="lp-accts" id="lpAccts"></div>
+    </div>
+    <div class="lp-section lp-gpt-section">
+      <div class="lp-sec-title">ChatGPT <span class="lp-aside"><button class="lp-gpt-add" id="lpGptAdd" title="Add a ChatGPT account">+ add</button></span></div>
+      <div class="lp-gpt" id="lpGpt"></div>
+    </div>
     <div class="lp-section lp-chats-section">
       <div class="lp-sec-title">Claude chats <span class="lp-aside" id="lpCount"></span></div>
       <div class="lp-chats-scroll">
@@ -2637,8 +2188,49 @@ function initLivePanel() {
       if (liveSnap) renderLiveChats(liveSnap.sessions || []);
       return;
     }
+    if (e.target.closest('#lpSplit')) {
+      multiAccount = !multiAccount;
+      localStorage.setItem('multiAccount', multiAccount);
+      applyMultiAccount(multiAccount);
+      renderPanelAccounts();
+      refreshUsage();
+      return;
+    }
+    if (e.target.closest('#lpAcctAdd')) { addClaudeAccount(e.target.closest('#lpAcctAdd')); return; }
+    const ax = e.target.closest('.lp-acct-x');
+    if (ax) { removeClaudeAccount(ax.closest('.lp-acct').dataset.id); return; }
+    if (e.target.closest('#lpGptAdd')) {
+      const b = e.target.closest('#lpGptAdd');
+      b.disabled = true; b.textContent = 'signing in…';
+      window.electronAPI.gptAdd().finally(() => { b.disabled = false; b.textContent = '+ add'; });
+      return;
+    }
+    const gx = e.target.closest('.lp-gpt-x');
+    if (gx) {
+      const card = gx.closest('.lp-gpt-card');
+      if (confirm(`Remove ChatGPT account "${card.dataset.label}"?`)) window.electronAPI.gptRemove(card.dataset.id);
+      return;
+    }
+    const gcard = e.target.closest('.lp-gpt-card');
+    if (gcard) { window.electronAPI.gptOpen(gcard.dataset.id); return; }
     const row = e.target.closest('.lp-chat');
     if (row && window.electronAPI.focusChat) window.electronAPI.focusChat(row.dataset.id);
+  });
+
+  // rename a Claude account in place (commit on Enter / blur)
+  el.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.classList.contains('lp-acct-name')) e.target.blur(); });
+  el.addEventListener('focusout', async (e) => {
+    const input = e.target;
+    if (!input.classList || !input.classList.contains('lp-acct-name')) return;
+    const id = input.closest('.lp-acct').dataset.id;
+    const label = input.value.trim();
+    const acc = accounts.find(a => a.id === id);
+    if (!label || !acc) { if (acc) input.value = acc.label; return; }
+    if (acc.label === label) return;
+    acc.label = label;
+    await window.electronAPI.renameAccount(id, label);
+    if (multiAccount) renderMultiView(multiUsage);
+    else if (usageData) updateSessionUI();
   });
 
   applyLivePanel();
@@ -2681,6 +2273,123 @@ function updateLivePanel(snap) {
     renderLiveStats(snap.sys);
   }
   renderLiveChats(snap.sessions || []);
+  renderGpt(snap.gpt || []);
+  renderPanelAccounts();
+  if (multiAccount && accounts.length && !settingsOpen) renderMultiView(multiUsage);   // keeps the ChatGPT cards live
+}
+
+// ── Claude accounts (managed from Mission Control) ──
+function panelAccountInfo(id) {
+  const info = accInfo(id);
+  if (info) return info;
+  const d = liveSnap && (liveSnap.accounts || []).find(x => x.id === id);   // deck cache fallback
+  if (d && !d.error) return { plan: d.plan || '', week: d.week || 0, session: d.session || 0 };
+  if (!multiAccount && usageData && accounts[0] && accounts[0].id === id) {
+    return { plan: usageData.plan?.label || '', week: Math.round(usageData.seven_day?.utilization || 0) };
+  }
+  return null;
+}
+
+function renderPanelAccounts() {
+  const box = document.getElementById('lpAccts');
+  if (!box) return;
+  const split = document.getElementById('lpSplit');
+  if (split) split.classList.toggle('on', multiAccount);
+  if (!accounts.length) { box.innerHTML = '<div class="lp-gpt-empty">No Claude account yet.</div>'; box.dataset.ids = ''; return; }
+  const ids = accounts.map(a => a.id).join(',');
+  if (box.dataset.ids !== ids) {
+    box.dataset.ids = ids;
+    box.innerHTML = accounts.map(a => `<div class="lp-acct" data-id="${escapeHtml(a.id)}">
+        <span class="lp-acct-dot"></span>
+        <input class="lp-acct-name" value="${escapeHtml(a.label)}" spellcheck="false" maxlength="40" title="Click to rename" />
+        <span class="lp-acct-meta"></span>
+        <button class="lp-acct-x" title="Remove account">×</button>
+      </div>`).join('');
+  }
+  accounts.forEach(a => {
+    const row = box.querySelector(`.lp-acct[data-id="${CSS.escape(a.id)}"]`);
+    if (!row) return;
+    const input = row.querySelector('.lp-acct-name');
+    if (document.activeElement !== input && input.value !== a.label) input.value = a.label;
+    const info = panelAccountInfo(a.id);
+    const meta = row.querySelector('.lp-acct-meta');
+    const dot = row.querySelector('.lp-acct-dot');
+    if (info) {
+      const c = severityRGB(info.week);
+      meta.innerHTML = `${info.plan ? `<span>${escapeHtml(info.plan)}</span>` : ''}<b style="color:rgb(${c.r},${c.g},${c.b})">${info.week}%</b>`;
+      dot.style.background = `rgb(${c.r},${c.g},${c.b})`;
+      dot.style.boxShadow = `0 0 10px rgba(${c.r},${c.g},${c.b},.7)`;
+    } else meta.textContent = '…';
+  });
+}
+
+async function addClaudeAccount(btn) {
+  btn.disabled = true; btn.textContent = 'signing in…';
+  try {
+    const res = await window.electronAPI.addAccount();
+    if (res && res.success) {
+      accounts = await window.electronAPI.listAccounts();
+      renderPanelAccounts();
+      refreshUsage();
+    } else {
+      btn.textContent = 'failed';
+      await new Promise(r => setTimeout(r, 1800));
+    }
+  } catch (e) {}
+  btn.disabled = false; btn.textContent = '+ add';
+}
+
+async function removeClaudeAccount(id) {
+  const acc = accounts.find(a => a.id === id);
+  if (!acc || !confirm(`Remove Claude account "${acc.label}"?`)) return;
+  const res = await window.electronAPI.removeAccount(id);
+  accounts = (res && res.accounts) || await window.electronAPI.listAccounts();
+  multiUsage = multiUsage.filter(a => a.id !== id);
+  renderPanelAccounts();
+  if (!accounts.length) {
+    credentials = { sessionKey: null, organizationId: null };
+    stopAutoRefresh();
+    showScreen('login');
+    return;
+  }
+  refreshUsage();
+}
+
+function lpUntil(iso) {
+  if (!iso) return '';
+  const s = Math.max(0, (new Date(iso).getTime() - Date.now()) / 1000);
+  const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60);
+  return d ? `${d}d ${h}h` : h ? `${h}h ${m}m` : `${m}m`;
+}
+
+function renderGpt(list) {
+  const box = document.getElementById('lpGpt');
+  if (!box) return;
+  if (!list.length) {
+    if (box.dataset.html !== 'empty') { box.innerHTML = '<div class="lp-gpt-empty">No ChatGPT account yet — press <b>+ add</b> and sign in.</div>'; box.dataset.html = 'empty'; }
+    return;
+  }
+  const html = list.map(a => {
+    const has = typeof a.week === 'number';
+    const v = has ? a.week : 0;
+    const c = severityRGB(v);
+    const col = `rgb(${c.r},${c.g},${c.b})`;
+    let sub;
+    if (a.status === 'loading') sub = 'connecting…';
+    else if (a.status === 'loggedOut') sub = 'signed out — remove &amp; add again';
+    else if (a.status === 'error') sub = 'can’t reach chatgpt.com';
+    else if (a.status === 'noLimits') sub = 'no usage limits reported';
+    else sub = `Weekly resets in ${lpUntil(a.weekResets)}` + (typeof a.session === 'number' ? ` · 5h ${a.session}%` : '');
+    return `<div class="lp-gpt-card${a.limited ? ' limited' : ''}" data-id="${escapeHtml(a.id)}" data-label="${escapeHtml(a.label)}" title="Open ChatGPT as ${escapeHtml(a.email || a.label)}">
+      <button class="lp-gpt-x" title="Remove">×</button>
+      <div class="lp-gpt-top"><span class="lp-gpt-name">${escapeHtml(a.label)}</span>${a.plan ? `<span class="lp-gpt-plan">${escapeHtml(a.plan)}</span>` : ''}</div>
+      <div class="lp-gpt-row"><span class="lp-gpt-val" style="color:${has ? col : 'rgba(255,255,255,.35)'};${has ? `text-shadow:0 0 18px rgba(${c.r},${c.g},${c.b},.45)` : ''}">${has ? v + '%' : '—'}</span><span class="lp-gpt-lbl">WEEKLY</span></div>
+      <div class="lp-gpt-bar"><i style="width:${Math.min(100, v)}%;background:${col}"></i></div>
+      <div class="lp-gpt-sub">${a.limited ? '<b>LIMIT REACHED</b> · ' : ''}${sub}${a.stale ? ' · offline' : ''}</div>
+      ${(a.models || []).map(m => `<div class="lp-gpt-model${m.available ? '' : ' off'}"><i></i>${escapeHtml(m.name)}<span>${m.available ? 'available' : m.availableAt ? 'back in ' + lpUntil(m.availableAt) : 'unavailable'}</span></div>`).join('')}
+    </div>`;
+  }).join('');
+  if (box.dataset.html !== html) { box.innerHTML = html; box.dataset.html = html; }
 }
 function lpPush(k, v) { lpHist[k].push(v); if (lpHist[k].length > 60) lpHist[k].shift(); }
 

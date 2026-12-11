@@ -22,6 +22,7 @@
       <option value="auto">Auto (by position)</option>
       <option value="account">Account — weekly %</option>
       <option value="session">Claude chat</option>
+      <option value="chatgpt">ChatGPT — weekly %</option>
       <option value="cpu">CPU %</option>
       <option value="ram">RAM %</option>
       <option value="gpu">GPU %</option>
@@ -32,6 +33,10 @@
     <label for="account">Account</label>
     <select id="account"><option value="0">Current account</option></select>
   </div>
+  <div class="row hidden" id="gptRow">
+    <label for="gptAccount">ChatGPT</label>
+    <select id="gptAccount"><option value="0">First ChatGPT account</option></select>
+  </div>
   <div class="row hidden" id="slotRow">
     <label for="slot">Chat</label>
     <select id="slot"></select>
@@ -39,7 +44,7 @@
   <div class="status" id="status">connecting to Claude Usage Space…</div>
 
   <div class="hint">
-    <b>Auto</b>: first column shows your current account's weekly %, then CPU, then RAM. The other keys show your active Claude chats, most urgent first, filled column by column (top → bottom). Idle chats are hidden; leftover keys get stars.<br><br>
+    <b>Auto</b>: first column shows your current Claude account's weekly %, then ChatGPT weekly %, then RAM. CPU sits right of RAM and GPU right of CPU. The other keys show your active Claude chats, most urgent first, filled column by column (top → bottom); idle chats are hidden. When a chat needs CPU's or GPU's key, that stat moves to the far-right column. Leftover keys get stars.<br><br>
     <span class="dot" style="background:#fbbf24"></span>asking you something<br>
     <span class="dot" style="background:#60a5fa"></span>finished — press to open &amp; clear<br>
     <span class="dot" style="background:#34d399"></span>running<br>
@@ -75,7 +80,10 @@
     $('slot').value = settings.slot === undefined ? 'auto' : String(settings.slot);
     $('accountRow').classList.toggle('hidden', $('type').value !== 'account');
     $('slotRow').classList.toggle('hidden', $('type').value !== 'session');
+    $('gptAccount').value = String(settings.gptAccount || 0);
+    $('gptRow').classList.toggle('hidden', $('type').value !== 'chatgpt');
   }
+  $('gptAccount').addEventListener('change', () => { settings.gptAccount = parseInt($('gptAccount').value, 10) || 0; save(); });
 
   $('type').addEventListener('change', () => { settings.type = $('type').value; fill(); save(); });
   $('account').addEventListener('change', () => { settings.account = parseInt($('account').value, 10) || 0; save(); });
@@ -99,6 +107,16 @@
       o.value = String(i);
       o.textContent = (a.label || 'Account ' + (i + 1)) + (i === 0 ? ' (current)' : '');
       acc.appendChild(o);
+    });
+
+    const ga = $('gptAccount');
+    ga.innerHTML = '';
+    const gpts = (d && d.gpt) || [];
+    (gpts.length ? gpts : [{ label: 'First ChatGPT account (add one in the app)' }]).forEach((a, i) => {
+      const o = document.createElement('option');
+      o.value = String(i);
+      o.textContent = (a.label || 'ChatGPT ' + (i + 1)) + (a.plan ? ' · ' + a.plan : '');
+      ga.appendChild(o);
     });
 
     const slot = $('slot');

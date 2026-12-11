@@ -4,7 +4,7 @@
  * Auto layout (every key can be overridden in its Property Inspector):
  *   column 1 → weekly % of the current account · CPU · RAM
  *   every other key → your active Claude chats, most urgent first, filled column by column
- *   (idle chats are hidden)
+ *   (idle chats are hidden); GPU sits next to RAM, or in the bottom-right corner once a chat needs that key
  *   keys left over → starfield screensaver
  *
  * Session dots: yellow = asking you something · blue = finished, not seen yet
@@ -73,6 +73,7 @@ function apply(j) {
   reachable = true;
   if (Array.isArray(j.accounts) && j.accounts.length) data.accounts = j.accounts;   // keep last good on restart
   if (Array.isArray(j.sessions)) data.sessions = j.sessions;
+  if (Array.isArray(j.gpt)) data.gpt = j.gpt;
   if (j.sys) {
     data.sys = j.sys;
     const now = Date.now();
@@ -114,7 +115,7 @@ setInterval(() => { for (const k in tiles) if (tiles[k].kind === 'stars') render
 function typeOf(t) {
   const s = t.settings || {};
   if (s.type && s.type !== 'auto') return s.type;
-  if (t.column === 0) return t.row === 0 ? 'account' : t.row === 1 ? 'cpu' : t.row === 2 ? 'ram' : 'session';
+  if (t.column === 0) return t.row === 0 ? 'account' : t.row === 1 ? 'chatgpt' : t.row === 2 ? 'ram' : 'session';
   return 'session';
 }
 
@@ -143,6 +144,27 @@ function layout() {
     plan[k] = { type: 'session', session: active[i] };
     i++;
   }
+  // CPU sits right of RAM, GPU right of CPU, while no chat needs those keys.
+  // A chat that lands on one pushes it to the far-right column (bottom up,
+  // CPU before GPU). If chats fill those keys too, chats win.
+  // (A stat you pinned to a key yourself is left alone.)
+  const autoKeys = autoSession.filter(k => !(tiles[k].settings && tiles[k].settings.type && tiles[k].settings.type !== 'auto'));
+  const at = (col, row) => autoKeys.find(k => tiles[k].column === col && tiles[k].row === row);
+  const ramKey = Object.keys(tiles).find(k => typeOf(tiles[k]) === 'ram');
+  const ram = ramKey && tiles[ramKey];
+  const stats = ['cpu', 'gpu'].filter(s => !Object.keys(tiles).some(k => typeOf(tiles[k]) === s));
+  const used = new Set();
+  const displaced = [];
+  stats.forEach((s, n) => {
+    const home = ram && at(ram.column + 1 + ['cpu', 'gpu'].indexOf(s), ram.row);
+    if (home && !plan[home].session) { plan[home] = { type: s }; used.add(home); }
+    else displaced.push(s);
+  });
+  // free keys from the bottom-right corner backwards; give the last one to the last stat
+  const free = autoKeys.filter(k => !plan[k].session && !used.has(k));
+  for (let j = displaced.length - 1, f = free.length - 1; j >= 0 && f >= 0; j--, f--) {
+    plan[free[f]] = { type: displaced[j] };
+  }
   return plan;
 }
 
@@ -157,6 +179,10 @@ function renderAll() {
         const a = data.accounts[parseInt(t.settings && t.settings.account, 10) || 0];
         if (!a || a.error) { toStars(t, k); continue; }
         t.kind = 'account'; t.target = a.id; drawAccount(a);
+      } else if (p.type === 'chatgpt') {
+        const a = (data.gpt || [])[parseInt(t.settings && t.settings.gptAccount, 10) || 0];
+        if (!a) { toStars(t, k); continue; }
+        t.kind = 'chatgpt'; t.target = a.id; drawGpt(a);
       } else if (p.type === 'cpu' || p.type === 'ram' || p.type === 'gpu') {
         t.kind = p.type; drawStat(p.type);
       } else if (p.type === 'stars') {
@@ -183,6 +209,7 @@ function onPress(context) {
   if (!t) return;
   if (t.kind === 'session' && t.target) fetch(BASE + '/focus?id=' + encodeURIComponent(t.target)).catch(() => {});
   else if (t.kind === 'account') fetch(BASE + '/show').catch(() => {});
+  else if (t.kind === 'chatgpt' && t.target) fetch(BASE + '/gpt-open?id=' + encodeURIComponent(t.target)).catch(() => {});
 }
 
 // ── Drawing helpers ──
@@ -284,6 +311,27 @@ function drawAccount(a) {
   bigNumber(pct + '%', col, SIZE / 2 + 4, 54);
   bar(pct, col, SIZE - 36);
   footer('7D · ' + countdown(a.weekResets));
+}
+
+// ChatGPT account: name + weekly % (Codex limit), ChatGPT-green ring
+function drawGpt(a) {
+  const has = typeof a.week === 'number';
+  const pct = has ? a.week : 0;
+  const col = has ? severityRGB(pct) : [120, 120, 130];
+  bg('#0f1a17', '#080c0b');
+  ctx.strokeStyle = 'rgba(16,163,127,0.55)'; ctx.lineWidth = 3;
+  roundRect(2.5, 2.5, SIZE - 5, SIZE - 5, 16); ctx.stroke();
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'top';
+  const name = (a.label || 'ChatGPT').toUpperCase();
+  fitText(name, SIZE - 24, 18, 11);
+  ctx.fillStyle = 'rgba(255,255,255,0.88)';
+  ctx.fillText(name, SIZE / 2, 11);
+  bigNumber(has ? pct + '%' : '—', col, SIZE / 2 + 4, has ? 52 : 46);
+  bar(pct, col, SIZE - 36);
+  if (a.limited) footer('LIMIT · ' + countdown(a.weekResets), '#f87171');
+  else if (!has) footer(a.status === 'loggedOut' ? 'signed out' : 'GPT · …', 'rgba(16,163,127,0.9)');
+  else footer('GPT 7D · ' + countdown(a.weekResets), 'rgba(16,163,127,0.95)');
 }
 
 // CPU / RAM / GPU with a sparkline of the last ~minute

@@ -6,6 +6,7 @@ const { spawn } = require('child_process');
 const Store = require('electron-store');
 const { fetchViaWindow, fetchMultipleViaWindow } = require('./src/fetch-via-window');
 const live = require('./src/live-data');
+const gpt = require('./src/gpt-accounts');
 
 const store = new Store();
 
@@ -522,6 +523,13 @@ ipcMain.handle('is-fullscreen', () => {
 
 // IPC: live data (Claude sessions + system stats) for the in-app panel
 ipcMain.handle('get-live', () => live.snapshot());
+
+// IPC: ChatGPT accounts (separate from Claude)
+ipcMain.handle('gpt-add', () => gpt.addAccount());
+ipcMain.handle('gpt-remove', (e, id) => gpt.removeAccount(id));
+ipcMain.handle('gpt-rename', (e, { id, label }) => gpt.renameAccount(id, label));
+ipcMain.handle('gpt-refresh', () => gpt.refreshAll());
+ipcMain.on('gpt-open', (e, id) => gpt.openAccount(id));
 ipcMain.on('live-focus', (e, id) => { live.markSeen(id || ''); focusClaudeDesktop(); });
 
 // IPC: Launch at PC startup
@@ -763,6 +771,7 @@ function pushLive(snap) {
 function startDeckServer() {
   const http = require('http');
   live.setAccountsProvider(() => deckCache.accounts);
+  live.setGptProvider(() => gpt.snapshot());
   live.onChange(pushLive);
 
   const server = http.createServer((req, res) => {
@@ -790,6 +799,9 @@ function startDeckServer() {
     } else if (url.pathname === '/focus') {
       live.markSeen(url.searchParams.get('id') || '');
       focusClaudeDesktop();
+      res.statusCode = 204; res.end();
+    } else if (url.pathname === '/gpt-open') {
+      gpt.openAccount(url.searchParams.get('id') || '');
       res.statusCode = 204; res.end();
     } else if (url.pathname === '/show') {
       showWindow();
@@ -835,6 +847,7 @@ app.whenReady().then(async () => {
   startSmtcProcess();
   live.start();
   startDeckServer();
+  gpt.start({ store, logDir: app.getPath('userData'), onUpdate: () => live.emit() });
   refreshDeckData();
   createMainWindow();
   createTray();
@@ -850,6 +863,7 @@ app.on('before-quit', () => { isQuitting = true; });
 
 app.on('will-quit', () => {
   live.stop();
+  gpt.stop();
   if (psProcess) {
     try { psProcess.stdin.write('EXIT\n'); } catch {}
     psProcess.kill();
