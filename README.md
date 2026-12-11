@@ -74,7 +74,15 @@ claude-usage-space/
 
 ### Prerequisites
 - Node.js 18+
-- Windows 10/11 (SMTC music detection requires Windows)
+- Windows 10/11 or macOS 12+
+
+### macOS
+- A menu bar item shows the 5-hour session % of every account, always visible:
+  `✳ 42% · 8%   ◎ 17%` (Claude accounts, then ChatGPT accounts). Click it for
+  weekly %, reset countdowns, live Claude Code sessions, launch at login and quit.
+- Closing the window keeps the app in the menu bar (Dock icon hides); Quit from the menu bar.
+- Now-playing reads Spotify / Apple Music via AppleScript (macOS asks once for permission).
+  Bass-reactive effects and GPU stats are Windows-only.
 
 ### Development
 
@@ -94,6 +102,15 @@ npm run dev
 ```bash
 # Build Windows installer + portable
 npm run build:win
+
+# Build macOS .dmg (Apple Silicon + Intel, unsigned)
+npm run build:mac
+
+# Build + install into /Applications on this Mac (Apple Silicon) and launch it
+npm run install:mac
+
+# Regenerate the macOS app / menu bar icons (needs Pillow)
+python3 scripts/gen-mac-icons.py
 ```
 
 Output in `dist/`:

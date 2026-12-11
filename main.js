@@ -7,10 +7,17 @@ const Store = require('electron-store');
 const { fetchViaWindow, fetchMultipleViaWindow } = require('./src/fetch-via-window');
 const live = require('./src/live-data');
 const gpt = require('./src/gpt-accounts');
+const menubar = require('./src/menubar');
+const { getMediaInfoMac } = require('./src/media-mac');
+
+const IS_MAC = process.platform === 'darwin';
+const IS_WIN = process.platform === 'win32';
 
 const store = new Store();
 
-const CHROME_USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
+const CHROME_USER_AGENT = IS_MAC
+  ? 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+  : 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
 
 let mainWindow = null;
 let tray = null;
@@ -158,7 +165,7 @@ function createMainWindow() {
     minHeight: 600,
     frame: true,
     backgroundColor: '#000005',
-    icon: path.join(__dirname, 'assets/icon.png'),
+    icon: path.join(__dirname, IS_MAC ? 'assets/icon-mac.png' : 'assets/icon.png'),
     webPreferences: {
       nodeIntegration: false,
       contextIsolation: true,
@@ -169,8 +176,10 @@ function createMainWindow() {
   mainWindow.loadFile('src/index.html');
   mainWindow.setMenuBarVisibility(false);
 
-  // Auto-approve display media requests for system audio capture (bass detection)
+  // Auto-approve display media requests for system audio capture (bass detection).
+  // Windows only: macOS has no loopback audio and would prompt for Screen Recording.
   mainWindow.webContents.session.setDisplayMediaRequestHandler((request, callback) => {
+    if (!IS_WIN) { callback({}); return; }
     desktopCapturer.getSources({ types: ['screen'] }).then((sources) => {
       if (sources.length > 0) {
         callback({ video: sources[0], audio: 'loopback' });
@@ -182,7 +191,7 @@ function createMainWindow() {
 
   // Closing the window hides to tray (keeps the deck server alive) unless quitting
   mainWindow.on('close', (e) => {
-    if (!isQuitting) { e.preventDefault(); mainWindow.hide(); }
+    if (!isQuitting) { e.preventDefault(); mainWindow.hide(); if (IS_MAC && app.dock) app.dock.hide(); }
   });
 
   mainWindow.on('closed', () => {
@@ -195,6 +204,7 @@ function createMainWindow() {
 }
 
 function showWindow() {
+  if (IS_MAC && app.dock) app.dock.show();
   if (!mainWindow) { createMainWindow(); return; }
   if (mainWindow.isMinimized()) mainWindow.restore();
   mainWindow.show();
@@ -203,6 +213,18 @@ function showWindow() {
 
 function createTray() {
   if (tray) return;
+  if (IS_MAC) {
+    // Menu bar item with live session % for every Claude + ChatGPT account
+    tray = menubar.create({
+      showWindow,
+      refresh: () => { refreshDeckData(); gpt.refreshAll(); },
+      openGpt: (id) => gpt.openAccount(id),
+      focusSession: (id) => { live.markSeen(id || ''); focusClaudeDesktop(); },
+      quit: () => { isQuitting = true; app.quit(); }
+    });
+    menubar.update(live.snapshot());
+    return;
+  }
   try {
     tray = new Tray(path.join(__dirname, 'assets/icon.png'));
   } catch (e) { return; }
@@ -507,6 +529,7 @@ function detectPlan(orgs, organizationId) {
 
 // IPC: Quit app
 ipcMain.on('quit-app', () => {
+  isQuitting = true;
   app.quit();
 });
 
@@ -537,6 +560,7 @@ ipcMain.handle('get-launch-at-login', () => app.getLoginItemSettings().openAtLog
 ipcMain.handle('set-launch-at-login', (event, enabled) => {
   app.setLoginItemSettings({
     openAtLogin: !!enabled,
+    openAsHidden: true,
     // start minimized-ish on boot; the app opens its own window
     args: ['--startup']
   });
@@ -604,6 +628,7 @@ try {
 `;
 
 function startSmtcProcess() {
+  if (!IS_WIN) return;   // macOS uses AppleScript (src/media-mac.js)
   const scriptPath = path.join(os.tmpdir(), 'claude-usage-smtc.ps1');
   fs.writeFileSync(scriptPath, SMTC_SCRIPT, 'utf8');
 
@@ -633,6 +658,7 @@ function startSmtcProcess() {
 }
 
 ipcMain.handle('get-media-info', async () => {
+  if (IS_MAC) return getMediaInfoMac();
   if (!psProcess || !psReady) return { status: 'None' };
   return new Promise((resolve) => {
     const timeout = setTimeout(() => {
@@ -757,6 +783,8 @@ async function refreshDeckData() {
 
 // Bring the Claude desktop window to the front (its process is "claude" with a visible window)
 function focusClaudeDesktop() {
+  if (IS_MAC) { try { spawn('open', ['-a', 'Claude']); } catch (e) {} return; }
+  if (!IS_WIN) return;
   const ps = "$p = Get-Process claude -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1; if ($p) { $w = New-Object -ComObject WScript.Shell; [void]$w.AppActivate($p.Id) }";
   try { spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { windowsHide: true }); } catch (e) {}
 }
@@ -766,6 +794,7 @@ function pushLive(snap) {
   const msg = 'data: ' + JSON.stringify(snap) + '\n\n';
   for (const res of sseClients) { try { res.write(msg); } catch (e) {} }
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('live-update', snap);
+  menubar.update(snap);
 }
 
 function startDeckServer() {
@@ -824,9 +853,10 @@ function startDeckServer() {
   server.listen(DECK_PORT, '127.0.0.1', () => console.log('[deck] serving on 127.0.0.1:' + DECK_PORT));
 
   // Keep the cache warm while a Stream Deck client is actively polling
+  // On macOS the menu bar is always a client
   setInterval(() => {
-    if (sseClients.size > 0 || Date.now() - deckLastClient < 120000) refreshDeckData();
-  }, 30000);
+    if (IS_MAC || sseClients.size > 0 || Date.now() - deckLastClient < 120000) refreshDeckData();
+  }, IS_MAC ? 60000 : 30000);
 }
 
 // App lifecycle
@@ -849,9 +879,16 @@ app.whenReady().then(async () => {
   startDeckServer();
   gpt.start({ store, logDir: app.getPath('userData'), onUpdate: () => live.emit() });
   refreshDeckData();
-  createMainWindow();
+  // Dock icon when running unpackaged (`npm start`); the built .app uses icon.icns
+  if (IS_MAC && app.dock && !app.isPackaged) app.dock.setIcon(path.join(__dirname, 'assets/icon-mac.png'));
+  // Launched at login on macOS → stay in the menu bar only
+  const hiddenStart = IS_MAC && (process.argv.includes('--startup') || app.getLoginItemSettings().wasOpenedAsHidden);
+  if (hiddenStart) { if (app.dock) app.dock.hide(); } else createMainWindow();
   createTray();
 });
+
+// macOS: clicking the Dock icon re-opens the window
+app.on('activate', () => showWindow());
 
 app.on('window-all-closed', () => {
   // Keep running in the tray so the Stream Deck server stays alive.

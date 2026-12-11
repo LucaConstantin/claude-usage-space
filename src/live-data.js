@@ -31,6 +31,7 @@ function desktopSessionRoots() {
     try { for (const d of fs.readdirSync(base)) roots.push(path.join(base, d, 'claude-code-sessions')); } catch (e) {}
   }
   if (roaming) roots.push(path.join(roaming, 'Claude', 'claude-code-sessions'));
+  if (process.platform === 'darwin') roots.push(path.join(os.homedir(), 'Library', 'Application Support', 'Claude', 'claude-code-sessions'));
   return roots;
 }
 const AGENT_ACTIVE_MS = 90 * 1000;      // a subagent transcript written this recently = running
@@ -82,6 +83,7 @@ function lineReader(stream, onLine) {
 }
 
 function startGpu() {
+  if (process.platform === 'darwin') return;   // no nvidia-smi / perf counters on macOS
   gpuProc = spawn('nvidia-smi', [
     '--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu',
     '--format=csv,noheader,nounits', '-l', '2'
@@ -101,6 +103,7 @@ function startGpu() {
 
 // Fallback for non-NVIDIA GPUs: Windows GPU Engine counters (what Task Manager shows)
 function startGpuCounters() {
+  if (process.platform !== 'win32') return;
   const script = "while($true){ try { $s=(Get-Counter '\\GPU Engine(*engtype_3D)\\Utilization Percentage' -ErrorAction Stop).CounterSamples; [Console]::WriteLine([math]::Round(($s|Measure-Object CookedValue -Sum).Sum)) } catch { [Console]::WriteLine('-1') }; Start-Sleep -Seconds 2 }";
   gpuProc = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { windowsHide: true });
   gpuProc.on('error', () => { gpuProc = null; });
